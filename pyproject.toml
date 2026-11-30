@@ -27,6 +27,8 @@ dev = [
     "nbsphinx",
     "sphinxcontrib-bibtex",
     "pytest-xdist>=3.8.0",
+    "ruff>=0.9.0",
+    "mypy>=1.14.0",
 ]
 
 [build-system]
@@ -38,6 +40,7 @@ where = ["."]
 
 [tool.setuptools.package-data]
 irtorch = [
+    "py.typed",
     "datasets/national_mathematics/*.pt",
     "datasets/big_five/*.pt",
     "datasets/big_five/*.txt",
@@ -50,6 +53,37 @@ addopts = ["--strict-markers"]
 markers = [
     "integration: mark a test as an integration test.",
 ]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "W",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "C4",
+    "SIM",
+    "LOG",
+    "RUF",
+    "S101",
+    "T20",
+]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "T20"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = true
 
 [[tool.uv.index]]
 name = "pytorch-cu126"

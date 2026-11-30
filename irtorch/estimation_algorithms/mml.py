@@ -4,6 +4,7 @@ import logging
 import torch
 from torch.distributions import MultivariateNormal
 
+from irtorch._internal_utils import progress_bar
 from irtorch.estimation_algorithms.base_irt_algorithm import BaseIRTAlgorithm
 from irtorch.irt_dataset import PytorchIRTDataset
 from irtorch.models import BaseIRTModel, MonotoneBSpline, NestedLogit
@@ -221,52 +222,57 @@ class MML(BaseIRTAlgorithm):
         best_epoch = 0
         best_loss = float("inf")
         prev_lr = [group["lr"] for group in self.optimizer.param_groups]
-        for epoch in range(max_epochs):
-            train_loss, ll = self._train_step(model, irt_dataset, points, log_weights)
+        with progress_bar(desc=f"Fitting {type(model).__name__} (MML)", unit="epoch") as pbar:
+            for epoch in range(max_epochs):
+                train_loss, ll = self._train_step(model, irt_dataset, points, log_weights)
 
-            # Update covariance matrix (EM M-step for covariance)
-            if estimate_covariance:
-                self._update_covariance(ll, log_weights, points)
-                if self.covariance_matrix is None:
-                    raise RuntimeError("MML covariance matrix is not initialized.")
-                normal_dist = MultivariateNormal(
-                    loc=torch.zeros(model.latent_variables, device=points.device),
-                    covariance_matrix=self.covariance_matrix.to(points.device),
+                # Update covariance matrix (EM M-step for covariance)
+                if estimate_covariance:
+                    self._update_covariance(ll, log_weights, points)
+                    if self.covariance_matrix is None:
+                        raise RuntimeError("MML covariance matrix is not initialized.")
+                    normal_dist = MultivariateNormal(
+                        loc=torch.zeros(model.latent_variables, device=points.device),
+                        covariance_matrix=self.covariance_matrix.to(points.device),
+                    )
+                    log_weights = normal_dist.log_prob(points)
+                    # Re-evaluate under updated covariance for consistent tracking
+                    current_loss = self._evaluate_loss(model, irt_dataset, points, log_weights)
+                else:
+                    current_loss = train_loss
+
+                scheduler.step(current_loss)
+                current_lr = [group["lr"] for group in self.optimizer.param_groups]
+                pbar.set_postfix(
+                    loss=f"{current_loss:.4f}", lr=f"{current_lr[0]:.4g}", refresh=False
                 )
-                log_weights = normal_dist.log_prob(points)
-                # Re-evaluate under updated covariance for consistent tracking
-                current_loss = self._evaluate_loss(model, irt_dataset, points, log_weights)
-            else:
-                current_loss = train_loss
+                pbar.update(1)
+                logger.debug("Epoch: %d. Loss: %.4f", epoch, current_loss)
 
-            scheduler.step(current_loss)
-            logger.debug("Epoch: %d. Loss: %.4f", epoch, current_loss)
+                if current_loss < best_loss:
+                    best_loss = current_loss
+                    best_epoch = epoch
+                    best_model_state = {
+                        "state_dict": copy.deepcopy(model.state_dict()),
+                        "optimizer": copy.deepcopy(self.optimizer.state_dict()),
+                        "covariance_matrix": self.covariance_matrix.clone()
+                        if estimate_covariance and self.covariance_matrix is not None
+                        else None,
+                    }
 
-            if current_loss < best_loss:
-                best_loss = current_loss
-                best_epoch = epoch
-                best_model_state = {
-                    "state_dict": copy.deepcopy(model.state_dict()),
-                    "optimizer": copy.deepcopy(self.optimizer.state_dict()),
-                    "covariance_matrix": self.covariance_matrix.clone()
-                    if estimate_covariance and self.covariance_matrix is not None
-                    else None,
-                }
+                # Check if the learning rate has been updated
+                if current_lr != prev_lr:
+                    lr_update_count += 1
+                    prev_lr = current_lr
 
-            current_lr = [group["lr"] for group in self.optimizer.param_groups]
-            # Check if the learning rate has been updated
-            if current_lr != prev_lr:
-                lr_update_count += 1
-                prev_lr = current_lr
+                if lr_update_count >= learning_rate_updates_before_stopping:
+                    logger.info(
+                        "Stopping training after %s learning rate updates.",
+                        learning_rate_updates_before_stopping,
+                    )
+                    break
 
-            if lr_update_count >= learning_rate_updates_before_stopping:
-                logger.info(
-                    "Stopping training after %s learning rate updates.",
-                    learning_rate_updates_before_stopping,
-                )
-                break
-
-            logger.debug("Current learning rate: %s", self.optimizer.param_groups[0]["lr"])
+                logger.debug("Current learning rate: %s", current_lr[0])
 
         # remove basis functions for spline models after fitting
         if isinstance(model, MonotoneBSpline) or (

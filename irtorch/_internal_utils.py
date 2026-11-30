@@ -1,4 +1,12 @@
+import logging
+from collections.abc import Iterable
+from typing import TypeVar
+
 import torch
+from tqdm.auto import tqdm
+
+_T = TypeVar("_T")
+_logger = logging.getLogger("irtorch")
 
 
 def linear_regression(x, y):
@@ -479,3 +487,28 @@ def sum_score(data: torch.Tensor, mc_correct: list[int] | None = None):
         return data.sum(dim=1)
     else:
         return (data == torch.tensor(mc_correct, dtype=data.dtype)).int().sum(dim=1).float()
+
+
+def progress_bar(
+    iterable: Iterable[_T] | None = None,
+    *,
+    desc: str | None = None,
+    total: int | None = None,
+    unit: str = "it",
+    leave: bool = True,
+) -> tqdm:
+    """Create a tqdm progress bar that respects the ``irtorch`` logger verbosity.
+
+    The progress bar is disabled whenever the ``"irtorch"`` logger level is above
+    ``logging.INFO`` (e.g. ``set_verbosity(3)`` or lower). Omit ``iterable`` and
+    ``total`` for early-stopping loops so ``tqdm`` displays an open-ended counter
+    instead of a misleading percentage/ETA.
+    """
+    return tqdm(
+        iterable,
+        desc=desc,
+        total=total,
+        unit=unit,
+        disable=not _logger.isEnabledFor(logging.INFO),
+        leave=leave,
+    )

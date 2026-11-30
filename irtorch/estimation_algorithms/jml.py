@@ -3,7 +3,7 @@ import logging
 
 import torch
 
-from irtorch._internal_utils import sum_score
+from irtorch._internal_utils import progress_bar, sum_score
 from irtorch.estimation_algorithms.base_irt_algorithm import BaseIRTAlgorithm
 from irtorch.irt_dataset import PytorchIRTDataset
 from irtorch.models import BaseIRTModel
@@ -155,40 +155,45 @@ class JML(BaseIRTAlgorithm):
         prev_lr = [group["lr"] for group in self.optimizer.param_groups]
         model.train()
 
-        for epoch in range(max_epochs):
-            for _, (batch, mask, _, idx) in enumerate(data_loader):
-                self.optimizer.zero_grad(set_to_none=True)
-                model_out = model(self.training_theta_scores[idx])
-                loss = -model.log_likelihood(
-                    batch, model_out, missing_mask=mask, loss_reduction="sum"
-                )
-                loss.backward()
-                self.optimizer.step()
+        with progress_bar(desc=f"Fitting {type(model).__name__} (JML)", unit="epoch") as pbar:
+            for epoch in range(max_epochs):
+                for _, (batch, mask, _, idx) in enumerate(data_loader):
+                    self.optimizer.zero_grad(set_to_none=True)
+                    model_out = model(self.training_theta_scores[idx])
+                    loss = -model.log_likelihood(
+                        batch, model_out, missing_mask=mask, loss_reduction="sum"
+                    )
+                    loss.backward()
+                    self.optimizer.step()
 
-                train_loss = loss.item()
-                self.training_history["train_loss"].append(loss.item())
+                    train_loss = loss.item()
+                    self.training_history["train_loss"].append(loss.item())
 
-                current_loss = train_loss
-                scheduler.step(train_loss)
-                logger.debug("Epoch: %d. Loss: %.4f", epoch, train_loss)
+                    current_loss = train_loss
+                    scheduler.step(train_loss)
+                    current_lr = [group["lr"] for group in self.optimizer.param_groups]
+                    pbar.set_postfix(
+                        loss=f"{train_loss:.4f}", lr=f"{current_lr[0]:.4g}", refresh=False
+                    )
+                    logger.debug("Epoch: %d. Loss: %.4f", epoch, train_loss)
 
-                if current_loss < best_loss:
-                    best_loss = current_loss
-                    best_epoch = epoch
-                    best_theta = copy.deepcopy(self.training_theta_scores.data)
-                    best_state_dict = copy.deepcopy(model.state_dict())
-                    best_optimizer_state = copy.deepcopy(self.optimizer.state_dict())
+                    if current_loss < best_loss:
+                        best_loss = current_loss
+                        best_epoch = epoch
+                        best_theta = copy.deepcopy(self.training_theta_scores.data)
+                        best_state_dict = copy.deepcopy(model.state_dict())
+                        best_optimizer_state = copy.deepcopy(self.optimizer.state_dict())
 
-                current_lr = [group["lr"] for group in self.optimizer.param_groups]
-                if current_lr != prev_lr:
-                    lr_update_count += 1
-                    if lr_update_count >= learning_rate_updates_before_stopping:
-                        break
-                    prev_lr = current_lr
-                    logger.info("Decreased learning rate to: %s", current_lr[0])
+                    if current_lr != prev_lr:
+                        lr_update_count += 1
+                        if lr_update_count >= learning_rate_updates_before_stopping:
+                            break
+                        prev_lr = current_lr
+                        logger.info("Decreased learning rate to: %s", current_lr[0])
 
-            if lr_update_count >= learning_rate_updates_before_stopping:
-                break
+                pbar.update(1)
+                if lr_update_count >= learning_rate_updates_before_stopping:
+                    break
 
         # Load the best model state
         if (

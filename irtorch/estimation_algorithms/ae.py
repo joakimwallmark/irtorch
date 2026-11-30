@@ -6,6 +6,7 @@ from typing import Any
 import torch
 from torch.utils.data import DataLoader
 
+from irtorch._internal_utils import progress_bar
 from irtorch.estimation_algorithms.base_irt_algorithm import BaseIRTAlgorithm
 from irtorch.estimation_algorithms.encoders import BaseEncoder, StandardEncoder
 from irtorch.irt_dataset import PytorchIRTDataset
@@ -193,12 +194,19 @@ class AE(BaseIRTAlgorithm):
         learning_rate_updates_before_stopping : int, optional
             The number of times the learning rate can be reduced before stopping training. (default is 2)
         """
-        for epoch in range(max_epochs):
-            train_loss = self._train_step(model, epoch, learning_rate_updates_before_stopping)
-            if math.isnan(train_loss):  # or simply: if train_loss != train_loss:
-                break
-            if self.lr_update_count >= learning_rate_updates_before_stopping:
-                break
+        with progress_bar(
+            desc=f"Fitting {type(model).__name__} ({type(self).__name__})", unit="epoch"
+        ) as pbar:
+            for epoch in range(max_epochs):
+                train_loss = self._train_step(model, epoch, learning_rate_updates_before_stopping)
+                if self.optimizer is not None and not math.isnan(train_loss):
+                    lr = self.optimizer.param_groups[0]["lr"]
+                    pbar.set_postfix(loss=f"{train_loss:.4f}", lr=f"{lr:.4g}", refresh=False)
+                pbar.update(1)
+                if math.isnan(train_loss):  # or simply: if train_loss != train_loss:
+                    break
+                if self.lr_update_count >= learning_rate_updates_before_stopping:
+                    break
 
         # Load the best model state
         if (

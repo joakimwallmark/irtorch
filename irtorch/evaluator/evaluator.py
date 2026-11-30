@@ -13,6 +13,7 @@ from irtorch._internal_utils import (
     entropy,
     get_missing_mask,
     joint_entropy_matrix,
+    progress_bar,
     sum_incorrect_probabilities,
 )
 from irtorch.estimation_algorithms import VAE
@@ -723,7 +724,12 @@ class Evaluator:
 
         if sample_hypothesis_test:
             sample_amids = torch.zeros(samples, *data_mutual_information.shape)
-            for sample in range(samples):
+            for sample in progress_bar(
+                range(samples),
+                desc="Sampling AMID null distribution",
+                total=samples,
+                unit="sample",
+            ):
                 logger.debug(
                     "Computing AMID p-values by null distribution sampling. Sample: %d",
                     sample + 1,
@@ -947,7 +953,12 @@ class Evaluator:
 
         if sample_hypothesis_test:
             sample_corr_matrices = torch.zeros(samples, *corr_matrix.shape)
-            for sample in range(samples):
+            for sample in progress_bar(
+                range(samples),
+                desc="Sampling Q3 null distribution",
+                total=samples,
+                unit="sample",
+            ):
                 logger.debug(
                     "Computing Q3 p-values by null distribution sampling. Sample: %d",
                     sample + 1,

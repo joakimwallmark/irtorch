@@ -10,6 +10,7 @@ from irtorch._internal_utils import (
     get_missing_mask,
     impute_missing_internal,
     one_hot_encode_test_data,
+    progress_bar,
 )
 
 if TYPE_CHECKING:
@@ -270,30 +271,33 @@ def ml_map_theta_scores(
             loss.backward()
             return loss
 
-        for i in range(max_iter):
-            optimizer.step(closure)
-            with torch.no_grad():
-                forward_output = model(optimized_theta_scores)
-                if theta_estimation == "MAP":
-                    loss_tensor = (
-                        -model.log_likelihood(
+        with progress_bar(desc=f"Optimizing {theta_estimation} theta scores", unit="it") as pbar:
+            for i in range(max_iter):
+                optimizer.step(closure)
+                with torch.no_grad():
+                    forward_output = model(optimized_theta_scores)
+                    if theta_estimation == "MAP":
+                        loss_tensor = (
+                            -model.log_likelihood(
+                                data, forward_output, missing_mask, loss_reduction="sum"
+                            )
+                            - prior_density.log_prob(optimized_theta_scores).sum()
+                        )
+                    else:
+                        loss_tensor = -model.log_likelihood(
                             data, forward_output, missing_mask, loss_reduction="sum"
                         )
-                        - prior_density.log_prob(optimized_theta_scores).sum()
-                    )
-                else:
-                    loss_tensor = -model.log_likelihood(
-                        data, forward_output, missing_mask, loss_reduction="sum"
-                    )
-                loss = loss_tensor.item()
+                    loss = loss_tensor.item()
 
-            denominator = data.numel()
-            logger.debug("Iteration %d: Current Loss = %.4f", i + 1, loss)
-            if len(loss_history) > 0 and abs(loss - loss_history[-1]) / denominator < tolerance:
-                logger.info("Converged at iteration %s.", i + 1)
-                break
+                denominator = data.numel()
+                pbar.set_postfix(loss=f"{loss:.4f}", refresh=False)
+                pbar.update(1)
+                logger.debug("Iteration %d: Current Loss = %.4f", i + 1, loss)
+                if len(loss_history) > 0 and abs(loss - loss_history[-1]) / denominator < tolerance:
+                    logger.info("Converged at iteration %s.", i + 1)
+                    break
 
-            loss_history.append(loss)
+                loss_history.append(loss)
     except Exception as e:
         logger.error("Error in %s iteration %s: %s", theta_estimation, i + 1, e)
         raise e

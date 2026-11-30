@@ -208,6 +208,12 @@ class AE(BaseIRTAlgorithm):
                 if self.lr_update_count >= learning_rate_updates_before_stopping:
                     break
 
+        if self.lr_update_count >= learning_rate_updates_before_stopping:
+            logger.info(
+                "Stopping training after %s learning rate updates.",
+                learning_rate_updates_before_stopping,
+            )
+
         # Load the best model state
         if (
             self.best_model_state is not None
@@ -303,10 +309,6 @@ class AE(BaseIRTAlgorithm):
                     }
 
                 if self.lr_update_count >= learning_rate_updates_before_stopping:
-                    logger.info(
-                        "Stopping training after %s learning rate updates.",
-                        learning_rate_updates_before_stopping,
-                    )
                     break
 
         epoch_mean_loss /= len(self.data_loader)

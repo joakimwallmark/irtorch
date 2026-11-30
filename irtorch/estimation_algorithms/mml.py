@@ -266,13 +266,15 @@ class MML(BaseIRTAlgorithm):
                     prev_lr = current_lr
 
                 if lr_update_count >= learning_rate_updates_before_stopping:
-                    logger.info(
-                        "Stopping training after %s learning rate updates.",
-                        learning_rate_updates_before_stopping,
-                    )
                     break
 
                 logger.debug("Current learning rate: %s", current_lr[0])
+
+        if lr_update_count >= learning_rate_updates_before_stopping:
+            logger.info(
+                "Stopping training after %s learning rate updates.",
+                learning_rate_updates_before_stopping,
+            )
 
         # remove basis functions for spline models after fitting
         if isinstance(model, MonotoneBSpline) or (

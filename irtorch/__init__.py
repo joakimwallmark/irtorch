@@ -4,6 +4,8 @@ IRTorch: Item Response Theory in PyTorch.
 
 import logging
 
+from tqdm.auto import tqdm
+
 from . import load_dataset
 from .config import set_verbosity
 from .evaluator import Evaluator
@@ -37,9 +39,22 @@ __all__ = [
     "split_data",
 ]
 
+
+class _TqdmLoggingHandler(logging.StreamHandler):
+    """StreamHandler that writes via ``tqdm.write`` so log lines don't collide with progress bars."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            msg = self.format(record)
+            tqdm.write(msg, file=self.stream)
+            self.flush()
+        except Exception:
+            self.handleError(record)
+
+
 logger = logging.getLogger("irtorch")
 if not logger.handlers:
-    _handler = logging.StreamHandler()
+    _handler = _TqdmLoggingHandler()
     _handler.setFormatter(
         logging.Formatter("%(levelname)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
     )

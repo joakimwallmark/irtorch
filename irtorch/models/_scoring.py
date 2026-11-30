@@ -271,6 +271,7 @@ def ml_map_theta_scores(
             loss.backward()
             return loss
 
+        converged_iter: int | None = None
         with progress_bar(desc=f"Optimizing {theta_estimation} theta scores", unit="it") as pbar:
             for i in range(max_iter):
                 optimizer.step(closure)
@@ -294,10 +295,13 @@ def ml_map_theta_scores(
                 pbar.update(1)
                 logger.debug("Iteration %d: Current Loss = %.4f", i + 1, loss)
                 if len(loss_history) > 0 and abs(loss - loss_history[-1]) / denominator < tolerance:
-                    logger.info("Converged at iteration %s.", i + 1)
+                    converged_iter = i + 1
                     break
 
                 loss_history.append(loss)
+
+        if converged_iter is not None:
+            logger.info("Converged at iteration %s.", converged_iter)
     except Exception as e:
         logger.error("Error in %s iteration %s: %s", theta_estimation, i + 1, e)
         raise e

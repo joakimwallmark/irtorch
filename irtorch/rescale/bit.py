@@ -1,16 +1,19 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING
+
 import logging
+from typing import TYPE_CHECKING
+
 import torch
-from irtorch.rescale import Scale
-from irtorch._internal_utils import entropy
+
+from irtorch._internal_utils import entropy, random_guessing_data
 from irtorch.outlier_detector import OutlierDetector
-from irtorch._internal_utils import random_guessing_data
+from irtorch.rescale.scale import Scale
 
 if TYPE_CHECKING:
     from irtorch.models.base_irt_model import BaseIRTModel
 
 logger = logging.getLogger("irtorch")
+
 
 class Bit(Scale):
     r"""
@@ -35,7 +38,7 @@ class Bit(Scale):
         If True, runs :meth:`bit_score_starting_theta_mc`. (default is False)
     **kwargs
         Additional keyword arguments for the starting theta approximation method. See :meth:`bit_score_starting_theta_mc`.
-    
+
     Notes
     -----
     First, item bit scores for each item :math:`j` are computed from :math:`\mathbf{\theta}` scores as follows:
@@ -54,7 +57,7 @@ class Bit(Scale):
 
     - :math:`\mathbf{\theta}^{(0)}` is the minimum :math:`\mathbf{\theta}`
     - :math:`H_j(\mathbf{\theta})` is entropy for item :math:`j` as a function of :math:`\mathbf{\theta}`
-        
+
     The total bit scores :math:`B(\mathbf{\theta})` are then the sum of the item scores:
 
     .. math ::
@@ -90,6 +93,7 @@ class Bit(Scale):
     >>> # Plot an item on the bit transformed scale
     >>> model.plot.item_probabilities(1).show()
     """
+
     def __init__(
         self,
         model: BaseIRTModel,
@@ -98,7 +102,7 @@ class Bit(Scale):
         items: list[int] | None = None,
         grid_points: int = 4000,
         mc_start_theta_approx: bool = False,
-        **kwargs
+        **kwargs,
     ):
         super().__init__(invertible=False)
         if grid_points <= 0:
@@ -107,7 +111,7 @@ class Bit(Scale):
             items = list(range(len(model.item_categories)))
         elif not isinstance(items, list) or not all(isinstance(item, int) for item in items):
             raise ValueError("items must be a list of integers.")
-        
+
         self.grid_points = grid_points
         self.items = items
         self.model = model
@@ -115,15 +119,21 @@ class Bit(Scale):
         self._population_theta = population_theta
         if start_theta is not None:
             if start_theta.flatten().shape != (self.model.latent_variables,):
-                raise ValueError("start_theta must have the same number of elements as the number of latent variables.")
+                raise ValueError(
+                    "start_theta must have the same number of elements as the number of latent variables."
+                )
             self._start_theta = start_theta.flatten()
         else:
             if mc_start_theta_approx:
                 if self.model.mc_correct is None:
-                    raise ValueError("Random sampling start theta approximation is only supported for multiple choice models.")
+                    raise ValueError(
+                        "Random sampling start theta approximation is only supported for multiple choice models."
+                    )
                 self.bit_score_starting_theta_mc(**kwargs)
             else:
-                self._start_theta = self._invert_scale_multiplier * torch.full((self.model.latent_variables, ), -10000)
+                self._start_theta = self._invert_scale_multiplier * torch.full(
+                    (self.model.latent_variables,), -10000
+                )
 
     def set_start_theta(self, start_theta: torch.Tensor):
         """
@@ -135,7 +145,9 @@ class Bit(Scale):
             The starting theta scores for the bit scale computation.
         """
         if start_theta.shape != (self.model.latent_variables,):
-            raise ValueError("start_theta must have the same number of elements as the number of latent variables.")
+            raise ValueError(
+                "start_theta must have the same number of elements as the number of latent variables."
+            )
         self._start_theta = start_theta
 
     @torch.no_grad()
@@ -145,12 +157,12 @@ class Bit(Scale):
     ) -> torch.Tensor:
         r"""
         Transforms :math:`\mathbf{\theta}` scores into bit scores :math:`B(\mathbf{\theta})`.
-        
+
         Parameters
         ----------
         theta : torch.Tensor
             A 2D tensor. Columns are latent variables and rows are respondents.
-        
+
         Returns
         -------
         torch.Tensor
@@ -163,10 +175,14 @@ class Bit(Scale):
             grid_end = torch.full((1, self.model.latent_variables), 7)
             medians = torch.zeros(1, self.model.latent_variables)
         else:
-            population_theta_adjusted = torch.max(self._population_theta * self._invert_scale_multiplier , start_theta_adjusted)
-            grid_start, grid_end = self._get_grid_boundaries(population_theta_adjusted, start_theta_adjusted)
+            population_theta_adjusted = torch.max(
+                self._population_theta * self._invert_scale_multiplier, start_theta_adjusted
+            )
+            grid_start, grid_end = self._get_grid_boundaries(
+                population_theta_adjusted, start_theta_adjusted
+            )
             medians, _ = torch.median(population_theta_adjusted, dim=0)
-        
+
         bit_scores = self._compute_multi_dimensional_bit_scores(
             theta_adjusted,
             start_theta_adjusted,
@@ -174,9 +190,9 @@ class Bit(Scale):
             grid_start,
             grid_end,
             self._invert_scale_multiplier,
-            self.grid_points
+            self.grid_points,
         )
-        
+
         return bit_scores
 
     @torch.no_grad()
@@ -187,12 +203,12 @@ class Bit(Scale):
         r"""
         Transforms :math:`\mathbf{\theta}` scores of a multi-dimensional model into one-dimensional bit scores :math:`B(\mathbf{\theta})`.
         Equivalent to :meth:`transform` for one-dimensional models.
-        
+
         Parameters
         ----------
         theta : torch.Tensor
             A 2D tensor. Columns are latent variables and rows are respondents.
-        
+
         Returns
         -------
         torch.Tensor
@@ -201,24 +217,28 @@ class Bit(Scale):
         if self.model.latent_variables == 1:
             return self.transform(theta=theta)
 
-        start_theta_adjusted = self._start_theta * self._invert_scale_multiplier 
+        start_theta_adjusted = self._start_theta * self._invert_scale_multiplier
         theta_adjusted = torch.max(theta * self._invert_scale_multiplier, start_theta_adjusted)
         if self._population_theta is None:
             grid_start = torch.full((1, self.model.latent_variables), -7)
             grid_end = torch.full((1, self.model.latent_variables), 7)
         else:
-            population_theta_adjusted = torch.max(self._population_theta * self._invert_scale_multiplier , start_theta_adjusted)
-            grid_start, grid_end = self._get_grid_boundaries(population_theta_adjusted, start_theta_adjusted)
-        
+            population_theta_adjusted = torch.max(
+                self._population_theta * self._invert_scale_multiplier, start_theta_adjusted
+            )
+            grid_start, grid_end = self._get_grid_boundaries(
+                population_theta_adjusted, start_theta_adjusted
+            )
+
         bit_scores = self._compute_1d_bit_scores(
             theta_adjusted,
             start_theta_adjusted,
             grid_start,
             grid_end,
             self._invert_scale_multiplier,
-            self.grid_points
+            self.grid_points,
         )
-        
+
         return bit_scores
 
     def inverse(self, transformed_theta):
@@ -251,7 +271,7 @@ class Bit(Scale):
             entropy_gradient_summands = probs.log2() * prob_grads
             item_bit_gradients = entropy_gradient_summands.nansum(dim=2).abs()
             gradients = item_bit_gradients.sum(dim=1)
-            
+
             # multiply by -1 if we are inversely related to the theta scores
             # Add dimensions for jacobian to match method signature
             return self._invert_scale_multiplier.flatten() * gradients[..., None, None]
@@ -270,7 +290,7 @@ class Bit(Scale):
         r"""
         For multiple choice models, approximate the starting theta score :math:`\mathbf{\theta}^{(0)}` from which to compute bit scores.
         See notes under :meth:`bit_scores` for the bit score formula.
-        
+
         Parameters
         ----------
         theta_estimation : str, optional
@@ -285,7 +305,7 @@ class Bit(Scale):
             The guessing probability for each item. The same length as the number of items. Guessing is not supported for polytomously scored items and the probabilities for them will be ignored. (default is None and uses no guessing or, for multiple choice models, 1 over the number of item categories)
         guessing_iterations: int, optional
             The number of iterations to use for approximating a minimum theta when guessing is incorporated. (default is 200)
-        
+
         Returns
         -------
         torch.Tensor
@@ -298,12 +318,16 @@ class Bit(Scale):
         mc_correct = torch.tensor(self.model.mc_correct)
         if not all(isinstance(item, int) for item in items):
             raise ValueError("items must be a list of integers.")
-        
+
         selected_item_categories = [self.model.item_categories[i] for i in items]
 
         if guessing_probabilities:
-            if len(guessing_probabilities) != len(items) or not all(0 <= num < 1 for num in guessing_probabilities):
-                raise ValueError("guessing_probabilities must be list of floats with the same length as the number of items and values between 0 and 1.")
+            if len(guessing_probabilities) != len(items) or not all(
+                0 <= num < 1 for num in guessing_probabilities
+            ):
+                raise ValueError(
+                    "guessing_probabilities must be list of floats with the same length as the number of items and values between 0 and 1."
+                )
         else:
             guessing_probabilities = [1 / categories for categories in selected_item_categories]
 
@@ -312,17 +336,33 @@ class Bit(Scale):
             selected_item_categories,
             guessing_iterations,
             guessing_probabilities,
-            selected_correct.tolist()
+            selected_correct.tolist(),
         )
 
         logger.info("Approximating theta from random guessing data to get minimum bit score.")
-        guessing_theta = self.model.latent_scores(random_data, theta_estimation=theta_estimation, device=ml_map_device, lbfgs_learning_rate=lbfgs_learning_rate, rescale=False)
+        guessing_theta = self.model.latent_scores(
+            random_data,
+            theta_estimation=theta_estimation,
+            device=ml_map_device,
+            lbfgs_learning_rate=lbfgs_learning_rate,
+            rescale=False,
+        )
 
-        starting_theta = guessing_theta.detach().median(dim=0).values.reshape(1, self.model.latent_variables)
+        starting_theta = (
+            guessing_theta.detach().median(dim=0).values.reshape(1, self.model.latent_variables)
+        )
 
         self._start_theta = starting_theta.flatten()
 
-    def _compute_1d_bit_scores(self, theta_adjusted, start_theta_adjusted, grid_start, grid_end, invert_scale_multiplier, grid_points):
+    def _compute_1d_bit_scores(
+        self,
+        theta_adjusted,
+        start_theta_adjusted,
+        grid_start,
+        grid_end,
+        invert_scale_multiplier,
+        grid_points,
+    ):
         """
         Computes the 1D bit scores for multidimensional models for the given input theta scores.
 
@@ -348,7 +388,7 @@ class Bit(Scale):
         """
         # Limit all theta_scores to be within the grid range
         theta_adjusted_capped = torch.clamp(theta_adjusted, grid_start, grid_end)
-        
+
         grid_linespace = torch.linspace(0, 1, steps=grid_points).unsqueeze(-1)
         # Use broadcasting to compute the grid
         grid = grid_start + (grid_linespace * (theta_adjusted_capped - grid_start).unsqueeze(1))
@@ -387,7 +427,16 @@ class Bit(Scale):
         diff[:, :, 0] = 0
         return diff.sum(dim=(1, 2)).unsqueeze(1)
 
-    def _compute_multi_dimensional_bit_scores(self, theta_adjusted, start_theta_adjusted, median_thetas, grid_start, grid_end, invert_scale_multiplier, grid_points):
+    def _compute_multi_dimensional_bit_scores(
+        self,
+        theta_adjusted,
+        start_theta_adjusted,
+        median_thetas,
+        grid_start,
+        grid_end,
+        invert_scale_multiplier,
+        grid_points,
+    ):
         """
         Computes the multi-dimensional bit scores for the given input theta scores (or more efficient one-dimensional scores for 1D models).
 
@@ -435,20 +484,23 @@ class Bit(Scale):
 
             # Convert back to non-inverted theta scale and compute grid entropies
             output = self.model(latent_variable_grid * invert_scale_multiplier)
-            entropies = entropy(self.model.probabilities_from_output(output), log_base=2)[:, self.items]
+            entropies = entropy(self.model.probabilities_from_output(output), log_base=2)[
+                :, self.items
+            ]
 
             # Compute the absolute difference between each grid point entropy and the previous one
             diff = torch.zeros_like(entropies)
-            diff[1:,:] = torch.abs(entropies[:-1, :] - entropies[1:, :])
+            diff[1:, :] = torch.abs(entropies[:-1, :] - entropies[1:, :])
 
             # cummulative sum over grid points and then sum the item scores
             bit_score_grid = diff.sum(dim=1).cumsum(dim=0)
 
             # add duplicates, unsort and take only the bit scores for the input theta scores
-            bit_scores[:, theta_var] = bit_score_grid[inverse_indices][torch.sort(sorted_indices[:, theta_var])[1]][-theta_adjusted.shape[0]:]
-            
-        return bit_scores
+            bit_scores[:, theta_var] = bit_score_grid[inverse_indices][
+                torch.sort(sorted_indices[:, theta_var])[1]
+            ][-theta_adjusted.shape[0] :]
 
+        return bit_scores
 
     def _get_inverted_scale_multiplier(self):
         """
@@ -462,23 +514,22 @@ class Bit(Scale):
 
         Notes
         -----
-        If the neural network is set to handle multiple choice correct answers, 
-        the method computes the scores based on the correct responses. 
-        Otherwise, it simply sums up the training data. 
-        The method then performs a linear regression between the latent variables 
+        If the neural network is set to handle multiple choice correct answers,
+        the method computes the scores based on the correct responses.
+        Otherwise, it simply sums up the training data.
+        The method then performs a linear regression between the latent variables
         and the scores, and inverts the scales based on the linear weights.
         """
         inverted_scale_multiplier = torch.ones(1, self.model.latent_variables)
         for latent_variable in range(self.model.latent_variables):
             thetas = torch.zeros(2, self.model.latent_variables)
-            thetas[0, latent_variable] = -1.
-            thetas[1, latent_variable] = 1.
+            thetas[0, latent_variable] = -1.0
+            thetas[1, latent_variable] = 1.0
             scores = self.model.expected_scores(thetas).sum(dim=1)
             if scores[0] > scores[1]:
-                inverted_scale_multiplier[0, latent_variable] = -1.
+                inverted_scale_multiplier[0, latent_variable] = -1.0
 
         return inverted_scale_multiplier
-
 
     def _get_grid_boundaries(self, train_theta_adjusted: torch.Tensor, start_theta_adjusted):
         """
@@ -497,13 +548,19 @@ class Bit(Scale):
             A 1 row tensor containing the start points of the grid for each latent variable.
         grid_end : torch.Tensor
             A 1 row tensor containing the end points of the grid for each latent variable.
-        """        
+        """
         outlier_detector = OutlierDetector(factor=4)
-        start_is_outlier = outlier_detector.is_outlier(start_theta_adjusted, data=train_theta_adjusted, lower=True)[0, :]
+        start_is_outlier = outlier_detector.is_outlier(
+            start_theta_adjusted, data=train_theta_adjusted, lower=True
+        )[0, :]
         if any(start_is_outlier):
-            smallest_non_outlier = outlier_detector.smallest_largest_non_outlier(train_theta_adjusted, smallest=True)
+            smallest_non_outlier = outlier_detector.smallest_largest_non_outlier(
+                train_theta_adjusted, smallest=True
+            )
             grid_start = torch.max(start_theta_adjusted, smallest_non_outlier)
         else:
             grid_start = start_theta_adjusted
-        grid_end = outlier_detector.smallest_largest_non_outlier(train_theta_adjusted, smallest=False)
+        grid_end = outlier_detector.smallest_largest_non_outlier(
+            train_theta_adjusted, smallest=False
+        )
         return grid_start, grid_end

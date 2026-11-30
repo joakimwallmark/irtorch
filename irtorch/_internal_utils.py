@@ -1,5 +1,6 @@
 import torch
 
+
 def linear_regression(x, y):
     """
     Performs linear regression.
@@ -24,15 +25,16 @@ def linear_regression(x, y):
 
     return w
 
+
 def correlation_matrix(x):
     """
     Compute the correlation matrix from a 2D torch tensor, handling missing values (NaNs).
-    
+
     Parameters
     -----------
     x : torch.Tensor
         A 2D tensor where each column represents a variable and each row represents an observation.
-    
+
     Returns
     -----------
     torch.Tensor
@@ -42,12 +44,12 @@ def correlation_matrix(x):
         raise ValueError("Input must be a 2D tensor")
     mask = ~torch.isnan(x)
 
-    if (~mask).sum() == 0: # No NaNs is more efficient
+    if (~mask).sum() == 0:  # No NaNs is more efficient
         x_centered = x - x.mean(dim=0, keepdim=True)
         cov_matrix = x_centered.T @ x_centered / (x.size(0) - 1)
         stddev = x.std(dim=0, unbiased=True)
         corr_matrix = cov_matrix / (stddev.unsqueeze(1) * stddev.unsqueeze(0))
-        
+
         return corr_matrix
 
     means = torch.nanmean(x, dim=0)
@@ -56,13 +58,13 @@ def correlation_matrix(x):
     centered_tensor[~mask] = 0
     # Calculate the dot product of the centered matrix to get the covariance
     cov_matrix = torch.matmul(centered_tensor.T, centered_tensor)
-    
+
     # Normalization factors: counts of non-NaN pairs
     norm_factors = torch.matmul(mask.T.float(), mask.float())
     # Adjust normalization by dividing by n-1
     norm_factors = torch.where(norm_factors > 1, norm_factors - 1, torch.ones_like(norm_factors))
     cov_matrix = cov_matrix / norm_factors
-    
+
     corr_matrix = torch.ones_like(cov_matrix)
     for i in range(cov_matrix.size(0)):
         for j in range(cov_matrix.size(1)):
@@ -71,21 +73,30 @@ def correlation_matrix(x):
             else:
                 valid_mask = mask[:, i] & mask[:, j]
                 if torch.sum(valid_mask) > 1:
-                    std_i = torch.sqrt(torch.sum((x[valid_mask, i] - x[valid_mask, i].mean()) ** 2) / (torch.sum(valid_mask) - 1))
-                    std_j = torch.sqrt(torch.sum((x[valid_mask, j] - x[valid_mask, j].mean()) ** 2) / (torch.sum(valid_mask) - 1))
+                    std_i = torch.sqrt(
+                        torch.sum((x[valid_mask, i] - x[valid_mask, i].mean()) ** 2)
+                        / (torch.sum(valid_mask) - 1)
+                    )
+                    std_j = torch.sqrt(
+                        torch.sum((x[valid_mask, j] - x[valid_mask, j].mean()) ** 2)
+                        / (torch.sum(valid_mask) - 1)
+                    )
                     corr_matrix[i, j] = cov_matrix[i, j] / (std_i * std_j)
                     corr_matrix[j, i] = corr_matrix[i, j]
                 else:
-                    corr_matrix[i, j] = 0.0 # Assign a default value if there aren't enough valid pairs
+                    corr_matrix[i, j] = (
+                        0.0  # Assign a default value if there aren't enough valid pairs
+                    )
                     corr_matrix[j, i] = 0.0
-    
+
     return corr_matrix
+
 
 def random_guessing_data(
     item_categories: list[int],
     size: int,
-    guessing_probabilities: list[float] = None,
-    mc_correct: list[int] = None
+    guessing_probabilities: list[float] | None = None,
+    mc_correct: list[int] | None = None,
 ):
     """
     Create random test data based on guessing.
@@ -110,15 +121,17 @@ def random_guessing_data(
     if guessing_probabilities is None:
         guessing_probabilities = [1.0 / cats for cats in item_categories]
     elif (
-        isinstance(guessing_probabilities, list) and
-        all(isinstance(item, (float, int)) for item in guessing_probabilities) and
-        len(guessing_probabilities) == num_items
+        isinstance(guessing_probabilities, list)
+        and all(isinstance(item, (float, int)) for item in guessing_probabilities)
+        and len(guessing_probabilities) == num_items
     ):
         if not all(0 <= num < 1 for num in guessing_probabilities):
             raise ValueError("The guessing probabilities must be between 0 and 1.")
         guessing_probabilities = [float(item) for item in guessing_probabilities]
     else:
-        raise ValueError("guessing_probabilities must be list of floats with the same length as the number of items.")
+        raise ValueError(
+            "guessing_probabilities must be list of floats with the same length as the number of items."
+        )
 
     response_matrix = torch.zeros(size, num_items)
 
@@ -130,7 +143,7 @@ def random_guessing_data(
         else:
             if mc_correct is not None:
                 probs = torch.full((num_categories,), (1 - guessing_prob) / (num_categories - 1))
-                
+
                 probs[mc_correct[item_idx]] = guessing_prob
 
                 # For the incorrect answers, we distribute the remaining probability
@@ -144,6 +157,7 @@ def random_guessing_data(
         response_matrix[:, item_idx] = responses
 
     return response_matrix
+
 
 def conditional_score_distribution(
     probabilities: torch.Tensor,
@@ -171,18 +185,16 @@ def conditional_score_distribution(
 
     # Rows are quadrature points, columns are total scores
     nsprobs = torch.zeros(q_points, max_score + 1).to(probabilities.device)
-    nsprobs[:, : item_categories[0]] = probabilities[:, 0, :item_categories[0]]
+    nsprobs[:, : item_categories[0]] = probabilities[:, 0, : item_categories[0]]
 
     if no_items > 1:
         for item in range(1, no_items):
-            item_max = sum(item_categories[: item + 1]) - len(
-                item_categories[: item + 1]
-            )
+            item_max = sum(item_categories[: item + 1]) - len(item_categories[: item + 1])
             sprobs = nsprobs.clone()
             nsprobs = torch.zeros_like(nsprobs)
             for j in range(item_max - item_categories[item] + 2):
                 nsprobs[:, j : item_categories[item] + j] = (
-                    torch.t(sprobs[:, j] * torch.t(probabilities[:, item, :item_categories[item]]))
+                    torch.t(sprobs[:, j] * torch.t(probabilities[:, item, : item_categories[item]]))
                     + nsprobs[:, j : item_categories[item] + j]
                 )
     return nsprobs
@@ -241,9 +253,12 @@ def entropy(probabilities: torch.Tensor, log_base: float = 2.0):
     # Compute log probabilities safely by adding a small epsilon to avoid log(0) and maintain gradient flow
     epsilon = 1e-10
     surprisal = -torch.log(probabilities + epsilon) / torch.log(torch.tensor(log_base))
-    surprisal[surprisal.isinf()] = 0 # if surprisal is Inf, set to finite value to get correct entropy instead of NaN
+    surprisal[surprisal.isinf()] = (
+        0  # if surprisal is Inf, set to finite value to get correct entropy instead of NaN
+    )
     entropies = (probabilities * surprisal).sum(dim=-1)
     return entropies
+
 
 def joint_entropy_matrix(data: torch.Tensor, log_base: float = 2.0):
     """
@@ -263,10 +278,10 @@ def joint_entropy_matrix(data: torch.Tensor, log_base: float = 2.0):
     """
     if data.dim() != 2:
         raise ValueError("Input must be a 2D tensor")
-    
+
     mask = ~get_missing_mask(data)
     int_data = data.int()
-    max_combos = ((int_data.max() + 1) ** 2).item()
+    max_combos = int(((int_data.max() + 1) ** 2).item())
     proportions = torch.zeros(int_data.shape[1], int_data.shape[1], max_combos)
     for i in range(int_data.shape[1]):
         for j in range(int_data.shape[1]):
@@ -279,23 +294,26 @@ def joint_entropy_matrix(data: torch.Tensor, log_base: float = 2.0):
                     unique_combinations, counts = torch.unique(
                         relevant_data[:, [i, j]], dim=0, return_counts=True
                     )
-                    proportions[i, j, :unique_combinations.size(0)] = counts.float() / counts.sum()
-                    proportions[j, i, :unique_combinations.size(0)] = proportions[i, j, :unique_combinations.size(0)]
+                    proportions[i, j, : unique_combinations.size(0)] = counts.float() / counts.sum()
+                    proportions[j, i, : unique_combinations.size(0)] = proportions[
+                        i, j, : unique_combinations.size(0)
+                    ]
 
     return entropy(proportions, log_base)
+
 
 def is_jupyter():
     try:
         from IPython import get_ipython
+
         if "IPKernelApp" not in get_ipython().config:
             raise ImportError("Not in IPython")
         return True
     except Exception:
         return False
 
-def one_hot_encode_test_data(
-    data: torch.Tensor, item_categories: list
-):
+
+def one_hot_encode_test_data(data: torch.Tensor, item_categories: list):
     """
     One-hot encodes test data for each item based on the number of response categories for that item. Missing item responses need to be coded as -1 or nan.
 
@@ -333,9 +351,7 @@ def one_hot_encode_test_data(
         data = data.round().long()
 
     for i in range(data.shape[1]):
-        one_hot = torch.zeros((data.shape[0], item_categories[i]), dtype=torch.long).to(
-            data.device
-        )
+        one_hot = torch.zeros((data.shape[0], item_categories[i]), dtype=torch.long).to(data.device)
         # Fill in the appropriate column with ones based on the scores
         # Only for those rows where the score is not -1
         valid_rows = data[:, i] != -1
@@ -345,6 +361,7 @@ def one_hot_encode_test_data(
 
     # Concatenate the one-hot encoded columns back into a single tensor
     return torch.cat(one_hot_list, dim=1).float()
+
 
 def get_missing_mask(data: torch.Tensor) -> torch.Tensor:
     """
@@ -362,15 +379,16 @@ def get_missing_mask(data: torch.Tensor) -> torch.Tensor:
     """
     return (data == -1) | data.isnan()
 
+
 @torch.no_grad()
 def impute_missing_internal(
     data: torch.Tensor,
     method: str = "zero",
-    mc_correct: list[int] = None,
-    item_categories: list[int] = None,
+    mc_correct: list[int] | None = None,
+    item_categories: list[int] | None = None,
 ) -> torch.Tensor:
     """
-    Impute missing values. Separate from the external version to not rely on a fitted model. 
+    Impute missing values. Separate from the external version to not rely on a fitted model.
 
     Parameters
     ----------
@@ -399,33 +417,49 @@ def impute_missing_internal(
     if method == "zero":
         imputed_data = torch.where(torch.isnan(imputed_data), torch.tensor(0.0), imputed_data)
         return imputed_data
-        
+
     if method == "mean":
         means = imputed_data.nanmean(dim=0)
         mask = torch.isnan(imputed_data)
         imputed_data[mask] = means.repeat(data.shape[0], 1)[mask]
         return imputed_data
-        
+
     if method == "random incorrect":
         if mc_correct is None:
-            raise ValueError("mc_correct must be provided when using random_incorrect imputation without a model")
-            
+            raise ValueError(
+                "mc_correct must be provided when using random_incorrect imputation without a model"
+            )
+
         if item_categories is None:
-            item_categories = (torch.where(~imputed_data.isnan(), data, torch.tensor(float('-inf'))).max(dim=0).values + 1).int().tolist()
+            item_categories = (
+                (
+                    torch.where(~imputed_data.isnan(), data, torch.tensor(float("-inf")))
+                    .max(dim=0)
+                    .values
+                    + 1
+                )
+                .int()
+                .tolist()
+            )
 
         for col in range(imputed_data.shape[1]):
             # Get the incorrect non-missing responses from the column
-            incorrect_responses = torch.arange(0, item_categories[col], device=imputed_data.device).float()
+            incorrect_responses = torch.arange(
+                0, item_categories[col], device=imputed_data.device
+            ).float()
             incorrect_responses = incorrect_responses[incorrect_responses != mc_correct[col]]
             # Find the indices of missing values in the column
             missing_indices = (imputed_data[:, col].isnan()).squeeze()
             # randomly sample from the incorrect responses and replace missing
-            imputed_data[missing_indices, col] = incorrect_responses[torch.randint(0, incorrect_responses.size(0), (missing_indices.sum(),))]
+            imputed_data[missing_indices, col] = incorrect_responses[
+                torch.randint(0, incorrect_responses.size(0), (int(missing_indices.sum().item()),))
+            ]
         return imputed_data
 
     raise ValueError(f"{method} imputation is not implemented")
 
-def sum_score(data: torch.Tensor, mc_correct: list[int] = None):
+
+def sum_score(data: torch.Tensor, mc_correct: list[int] | None = None):
     """
     Calculate the sum score for each respondent.
 

@@ -1,13 +1,17 @@
-import pytest
 from unittest.mock import patch
+
+import pytest
 import torch
 from torch.distributions import MultivariateNormal
-from irtorch.irt_dataset import PytorchIRTDataset
+
 from irtorch.estimation_algorithms import MML
+from irtorch.irt_dataset import PytorchIRTDataset
 from irtorch.models import MonotoneNN
 
 
-def _make_points_and_log_weights(latent_variables: int, n_points: int = 5, cov: torch.Tensor = None):
+def _make_points_and_log_weights(
+    latent_variables: int, n_points: int = 5, cov: torch.Tensor = None
+):
     """Helper: build the quasi-MC grid and log-weights for a given dimensionality."""
     if cov is None:
         cov = torch.eye(latent_variables)
@@ -39,7 +43,9 @@ class TestMML:
 
     # ── _train_step ──────────────────────────────────────────────────────────
 
-    def test__train_step_returns_tuple(self, algorithm: MML, irt_model: MonotoneNN, test_data: torch.Tensor):
+    def test__train_step_returns_tuple(
+        self, algorithm: MML, irt_model: MonotoneNN, test_data: torch.Tensor
+    ):
         """_train_step must return (float, Tensor) with correct shapes."""
         algorithm.optimizer = torch.optim.Adam(list(irt_model.parameters()), lr=0.01, amsgrad=True)
         points, log_weights = _make_points_and_log_weights(irt_model.latent_variables)
@@ -61,13 +67,15 @@ class TestMML:
 
         previous_loss = float("inf")
         for _ in range(2):
-            loss, ll = algorithm._train_step(irt_model, irt_data, points, log_weights)
+            loss, _ll = algorithm._train_step(irt_model, irt_data, points, log_weights)
             assert loss <= previous_loss
             previous_loss = loss
 
     # ── _evaluate_loss ───────────────────────────────────────────────────────
 
-    def test__evaluate_loss_no_grad(self, algorithm: MML, irt_model: MonotoneNN, test_data: torch.Tensor):
+    def test__evaluate_loss_no_grad(
+        self, algorithm: MML, irt_model: MonotoneNN, test_data: torch.Tensor
+    ):
         """_evaluate_loss must not compute gradients and must return a float."""
         algorithm.covariance_matrix = torch.eye(irt_model.latent_variables)
         points, log_weights = _make_points_and_log_weights(irt_model.latent_variables)
@@ -84,9 +92,13 @@ class TestMML:
         for p in irt_model.parameters():
             assert p.grad is None, "gradients should not accumulate during _evaluate_loss"
 
-    def test__evaluate_loss_consistent_with_train_step(self, algorithm: MML, irt_model: MonotoneNN, test_data: torch.Tensor):
+    def test__evaluate_loss_consistent_with_train_step(
+        self, algorithm: MML, irt_model: MonotoneNN, test_data: torch.Tensor
+    ):
         """When weights are identical, _evaluate_loss and _train_step should report the same value."""
-        algorithm.optimizer = torch.optim.Adam(list(irt_model.parameters()), lr=0.0, amsgrad=True)  # lr=0 -> no update
+        algorithm.optimizer = torch.optim.Adam(
+            list(irt_model.parameters()), lr=0.0, amsgrad=True
+        )  # lr=0 -> no update
         algorithm.covariance_matrix = torch.eye(irt_model.latent_variables)
         points, log_weights = _make_points_and_log_weights(irt_model.latent_variables)
         irt_data = PytorchIRTDataset(test_data)
@@ -94,7 +106,9 @@ class TestMML:
         train_loss, _ = algorithm._train_step(irt_model, irt_data, points, log_weights)
         eval_loss = algorithm._evaluate_loss(irt_model, irt_data, points, log_weights)
 
-        assert abs(train_loss - eval_loss) < 1.0  # should be very close (lr=0 means no param update)
+        assert (
+            abs(train_loss - eval_loss) < 1.0
+        )  # should be very close (lr=0 means no param update)
 
     # ── _update_covariance ───────────────────────────────────────────────────
 
@@ -167,13 +181,13 @@ class TestMML:
 
         # Force a rank-deficient outer product: all weight on a single zero-mean combination
         # Use only 1 quadrature point so the outer product is rank-1 and thus singular
-        points = torch.tensor([[1.0, 1.0]])   # single point
+        points = torch.tensor([[1.0, 1.0]])  # single point
         log_weights = torch.tensor([0.0])
         ll = torch.zeros(1, 10)
 
         # patch cholesky to always raise so jitter loop exhausts
-        original_cholesky = torch.linalg.cholesky
         call_count = {"n": 0}
+
         def always_fail(m):
             call_count["n"] += 1
             raise torch.linalg.LinAlgError("forced failure")
@@ -255,9 +269,8 @@ class TestMML:
         model = MonotoneNN(latent_variables=1, item_categories=item_categories, hidden_dim=[3])
         alg = MML()
         import logging
-        with patch.object(
-            logging.getLogger("irtorch"), "warning"
-        ) as mock_warn:
+
+        with patch.object(logging.getLogger("irtorch"), "warning") as mock_warn:
             alg.fit(
                 model=model,
                 train_data=test_data[0:50],
@@ -272,7 +285,9 @@ class TestMML:
         assert alg.covariance_matrix.shape == (1, 1)
         assert abs(alg.covariance_matrix[0, 0].item() - 1.0) < 1e-5
 
-    def test_fit_estimate_covariance_false_leaves_matrix_unchanged(self, test_data, item_categories):
+    def test_fit_estimate_covariance_false_leaves_matrix_unchanged(
+        self, test_data, item_categories
+    ):
         """estimate_covariance=False must not change the initial covariance matrix."""
         model = MonotoneNN(latent_variables=2, item_categories=item_categories, hidden_dim=[3])
         initial_cov = torch.eye(2)

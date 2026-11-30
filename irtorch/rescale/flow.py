@@ -1,24 +1,26 @@
 import logging
+
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, TensorDataset
 from torch.distributions import Distribution, Normal
-from irtorch.rescale import Scale
-from irtorch.torch_modules import NeuralSplineFlow
-from irtorch.torch_modules import RationalQuadraticSpline
+from torch.utils.data import DataLoader, TensorDataset
+
+from irtorch.rescale.scale import Scale
+from irtorch.torch_modules import NeuralSplineFlow, RationalQuadraticSpline
 
 logger = logging.getLogger("irtorch")
+
 
 class Flow(Scale):
     """
     Normalizing flow transformation of IRT theta scales using rational quadratic splines as per :cite:t:`Durkan2019`.
     Supports gradient computation and the transformation is invertible.
-    
+
     Parameters
     ----------
     latent_variables : int
         The number of latent variables.
-    
+
     Examples
     --------
     >>> import irtorch
@@ -45,12 +47,13 @@ class Flow(Scale):
     >>> # Plot an item on the flow transformed scale
     >>> model.plot.item_probabilities(1).show()
     """
+
     def __init__(self, latent_variables: int):
         super().__init__(invertible=True)
         self.latent_variables = latent_variables
         self.theta_means = torch.zeros(latent_variables)
         self.theta_stds = torch.ones(latent_variables)
-        self.flow = None
+        self.flow: NeuralSplineFlow | None = None
 
     def fit(
         self,
@@ -63,11 +66,11 @@ class Flow(Scale):
         evaluation_interval_size: int = 50,
         max_epochs: int = 1500,
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
-        **kwargs
+        **kwargs,
     ):
         """
         Fits the normalizing flow to the data. Typically used from within an IRT model instance. Use batch_size if the data is too large to fit in memory.
-        
+
         Parameters
         ----------
         theta : torch.Tensor
@@ -94,25 +97,24 @@ class Flow(Scale):
         """
         if transformation is None:
             spline_params = {
-                'lower_input_bound': -5.5,
-                'upper_input_bound': 5.5,
-                'lower_output_bound': -3.0,
-                'upper_output_bound': 3.0,
-                'num_bins': 50,
+                "lower_input_bound": -5.5,
+                "upper_input_bound": 5.5,
+                "lower_output_bound": -3.0,
+                "upper_output_bound": 3.0,
+                "num_bins": 50,
             }
             spline_params.update(kwargs)
-            transformation = RationalQuadraticSpline(
-                self.latent_variables,
-                **spline_params
-            )
+            transformation = RationalQuadraticSpline(self.latent_variables, **spline_params)
 
         if distribution is None:
-            distribution = Normal(
-                torch.zeros(1).to(device),
-                torch.ones(1).to(device)
+            distribution = Normal(torch.zeros(1).to(device), torch.ones(1).to(device))
+        if len(distribution.batch_shape) > 0 and distribution.batch_shape[0] not in [
+            1,
+            self.latent_variables,
+        ]:
+            raise ValueError(
+                "The distribution batch shape should match the number of latent variables or be 0."
             )
-        if len(distribution.batch_shape) > 0 and distribution.batch_shape[0] not in [1, self.latent_variables]:
-            raise ValueError("The distribution batch shape should match the number of latent variables or be 0.")
 
         if batch_size is None:
             batch_size = theta.shape[0]
@@ -137,7 +139,9 @@ class Flow(Scale):
             for batch in loader:
                 loss = -self.flow.log_prob(batch[0]).mean()
                 if torch.isnan(loss):
-                    logger.warning("Loss is NaN. Stopping training. Try increasing batch size or lowering the learning rate.")
+                    logger.warning(
+                        "Loss is NaN. Stopping training. Try increasing batch size or lowering the learning rate."
+                    )
                     break
 
                 optimizer.zero_grad()
@@ -156,14 +160,17 @@ class Flow(Scale):
                     logger.info("Iteration %s: Mean loss: %s", total_iterations, mean_loss.item())
 
                 # Check if the learning rate has been updated
-                if learning_rate != optimizer.param_groups[0]['lr']:
-                    learning_rate = optimizer.param_groups[0]['lr']
+                if learning_rate != optimizer.param_groups[0]["lr"]:
+                    learning_rate = optimizer.param_groups[0]["lr"]
                     lr_update_count += 1
 
                 if lr_update_count >= learning_rate_updates_before_stopping:
-                    logger.info("Stopping training after %s learning rate updates.", learning_rate_updates_before_stopping)
+                    logger.info(
+                        "Stopping training after %s learning rate updates.",
+                        learning_rate_updates_before_stopping,
+                    )
                     break
-            
+
             if torch.isnan(loss):
                 break
             if lr_update_count >= learning_rate_updates_before_stopping:
@@ -174,9 +181,12 @@ class Flow(Scale):
         self.flow.to("cpu")
         self.flow.eval()
 
-    def _flow_exists(self):
+    def _flow_exists(self) -> NeuralSplineFlow:
         if self.flow is None:
-            raise ValueError("The flow has not been initialized. Please fit the flow first using the fit method.")
+            raise ValueError(
+                "The flow has not been initialized. Please fit the flow first using the fit method."
+            )
+        return self.flow
 
     def transform(self, theta: torch.Tensor) -> torch.Tensor:
         """
@@ -187,9 +197,9 @@ class Flow(Scale):
         theta : torch.Tensor
             A 2D tensor containing latent variable theta scores. Each column represents one latent variable.
         """
-        self._flow_exists()
+        flow = self._flow_exists()
         theta = (theta - self.theta_means.to(theta.device)) / self.theta_stds.to(theta.device)
-        return self.flow(theta)
+        return flow(theta)
 
     def inverse(self, transformed_theta: torch.Tensor) -> torch.Tensor:
         """
@@ -205,15 +215,12 @@ class Flow(Scale):
         torch.Tensor
             A 2D tensor containing theta scores on the the original scale.
         """
-        self._flow_exists()
-        theta = self.flow.inverse(transformed_theta)
+        flow = self._flow_exists()
+        theta = flow.inverse(transformed_theta)
         # destandardize
         return theta * self.theta_stds.to(theta.device) + self.theta_means.to(theta.device)
 
-    def jacobian(
-        self,
-        theta: torch.Tensor
-    ) -> torch.Tensor:
+    def jacobian(self, theta: torch.Tensor) -> torch.Tensor:
         r"""
         Computes the Jacobian of scale scores for each :math:`j` with respect to the input theta scores.
 
@@ -227,11 +234,15 @@ class Flow(Scale):
         torch.Tensor
             A tensor with the Jacobian for each input row. Dimensions are (theta rows, latent variables, latent variables) where the last two are the jacobians.
         """
-        self._flow_exists()
+        flow = self._flow_exists()
         theta_scores = theta.clone()
         theta_scores.detach_().requires_grad_(True)
-        standardized_theta_scores = (theta_scores - self.theta_means.to(theta.device)) / self.theta_stds.to(theta.device)
-        transformed_thetas = self.flow(standardized_theta_scores)
-        transformed_thetas.sum().backward()
-        jacobians = torch.diag_embed(theta_scores.grad) # Since each transformation is only dependent on one theta score
+        standardized_theta_scores = (
+            theta_scores - self.theta_means.to(theta.device)
+        ) / self.theta_stds.to(theta.device)
+        transformed_thetas = flow(standardized_theta_scores)
+        (grad,) = torch.autograd.grad(transformed_thetas.sum(), theta_scores)
+        jacobians = torch.diag_embed(
+            grad
+        )  # Since each transformation is only dependent on one theta score
         return jacobians

@@ -1,5 +1,7 @@
 from abc import ABC, abstractmethod
+
 import torch
+
 
 class Scale(ABC):
     """
@@ -9,12 +11,13 @@ class Scale(ABC):
     Note that you can make custom transformations by inheriting from this class.
     A class instance can then be supplied to :meth:`irtorch.models.BaseIRTModel.add_scale_transformation` to apply the transformation to the latent variables of the model.
     """
+
     def __init__(self, invertible: bool = False):
         self.invertible = invertible
 
     def __call__(self, *args, **kwargs):
         return self.transform(*args, **kwargs)
-    
+
     @abstractmethod
     def transform(self, theta: torch.Tensor) -> torch.Tensor:
         """
@@ -43,10 +46,7 @@ class Scale(ABC):
         """
 
     @abstractmethod
-    def jacobian(
-        self,
-        theta: torch.Tensor
-    ) -> torch.Tensor:
+    def jacobian(self, theta: torch.Tensor) -> torch.Tensor:
         r"""
         Computes the Jacobian matrix of the scale transformations for each row in the input theta scores.
 

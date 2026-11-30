@@ -37,13 +37,9 @@ def validate_item_theta_relationships(
         return torch.ones((items, latent_variables), dtype=torch.bool)
 
     if item_theta_relationships.shape != (items, latent_variables):
-        raise ValueError(
-            f"item_theta_relationships must have shape ({items}, {latent_variables})."
-        )
+        raise ValueError(f"item_theta_relationships must have shape ({items}, {latent_variables}).")
     if item_theta_relationships.dtype != torch.bool:
         raise ValueError("item_theta_relationships must be boolean type.")
     if not torch.all(item_theta_relationships.sum(dim=1) > 0):
-        raise ValueError(
-            "All items must have a relationship with at least one latent variable."
-        )
+        raise ValueError("All items must have a relationship with at least one latent variable.")
     return item_theta_relationships

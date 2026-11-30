@@ -1,5 +1,7 @@
 import logging
+
 from irtorch.config import set_verbosity
+
 
 def test_set_verbosity():
     # Test setting verbosity level 1

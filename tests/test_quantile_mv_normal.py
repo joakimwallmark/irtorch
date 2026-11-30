@@ -1,6 +1,6 @@
-import pytest
 import torch
 from torch.distributions.multivariate_normal import MultivariateNormal
+
 from irtorch.quantile_mv_normal import QuantileMVNormal
 
 
@@ -23,7 +23,7 @@ def test_fit_multivariate_normal():
     # Create a positive-definite covariance matrix
     cov = cho_dec.mm(cho_dec.t())
     data_dist = MultivariateNormal(torch.tensor([2.0, 3.0, 4.0]), cov)
-    data_tensor = data_dist.sample((2000, ))
+    data_tensor = data_dist.sample((2000,))
     mv_norm = QuantileMVNormal().fit_multivariate_normal(data_tensor)
     # Check that the returned object is a MultivariateNormal
     assert isinstance(mv_norm, MultivariateNormal)
@@ -55,9 +55,5 @@ def test_pdf():
     pdf = qmvn.pdf(torch.tensor([[3.0, 4.0], [3.1, 4.1], [6, 8]]))
     assert pdf.shape == torch.Size([3])
     # center should be largest
-    assert qmvn.pdf(torch.tensor([[3.0, 4.0]])) > qmvn.pdf(
-        torch.tensor([[3.1, 4.1]])
-    )
-    assert qmvn.pdf(torch.tensor([[3.0, 4.0]])) > qmvn.pdf(
-        torch.tensor([[2.9, 3.9]])
-    )
+    assert qmvn.pdf(torch.tensor([[3.0, 4.0]])) > qmvn.pdf(torch.tensor([[3.1, 4.1]]))
+    assert qmvn.pdf(torch.tensor([[3.0, 4.0]])) > qmvn.pdf(torch.tensor([[2.9, 3.9]]))

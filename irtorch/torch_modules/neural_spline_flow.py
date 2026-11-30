@@ -1,7 +1,9 @@
 import torch
 from torch import nn
 from torch.distributions import Distribution
-from irtorch.torch_modules import RationalQuadraticSpline
+
+from irtorch.torch_modules.rational_quadratic_spline import RationalQuadraticSpline
+
 
 class NeuralSplineFlow(nn.Module):
     """
@@ -11,9 +13,10 @@ class NeuralSplineFlow(nn.Module):
     ----------
     transform: RationalQuadraticSpline
         Transforms values from the observed data to the chosen distribution.
-    distribution: Distribution 
+    distribution: Distribution
         The base distribution of the flow that generates the observed data.
     """
+
     def __init__(self, transformation: RationalQuadraticSpline, distribution: Distribution):
         super().__init__()
         self._transformation = transformation

@@ -1,18 +1,29 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING
-from abc import ABC, abstractmethod
+
 import logging
+from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING, Any
+
 import torch
+import torch.nn.functional as F
 from torch import nn
 from torch.distributions import MultivariateNormal
-import torch.nn.functional as F
-from irtorch._internal_utils import linear_regression, impute_missing_internal, one_hot_encode_test_data, get_missing_mask
+
+from irtorch._internal_utils import (
+    get_missing_mask,
+    impute_missing_internal,
+    linear_regression,
+    one_hot_encode_test_data,
+)
 
 if TYPE_CHECKING:
-    from irtorch.rescale.scale import Scale
     from irtorch.estimation_algorithms import BaseIRTAlgorithm
+    from irtorch.evaluator import Evaluator
+    from irtorch.plotter import Plotter
+    from irtorch.rescale.scale import Scale
 
 logger = logging.getLogger("irtorch")
+
 
 class BaseIRTModel(ABC, nn.Module):
     """
@@ -27,6 +38,7 @@ class BaseIRTModel(ABC, nn.Module):
     mc_correct : list[int], optional
         A list of the correct response category for each multiple choice item. (default is None)
     """
+
     def __init__(
         self,
         latent_variables: int,
@@ -39,21 +51,30 @@ class BaseIRTModel(ABC, nn.Module):
                 raise ValueError(
                     f"mc_correct must have one entry per item: got {len(mc_correct)} entries for {len(item_categories)} items."
                 )
-            if not all(0 <= mc < item for item, mc in zip(item_categories, mc_correct)):
-                raise ValueError("mc_correct must be a valid category index (0 to categories - 1) for each item.")
+            if not all(
+                0 <= mc < item for item, mc in zip(item_categories, mc_correct, strict=True)
+            ):
+                raise ValueError(
+                    "mc_correct must be a valid category index (0 to categories - 1) for each item."
+                )
         self.latent_variables = latent_variables
         self.item_categories = item_categories
         self.max_item_responses = max(self.item_categories)
         self.items = len(item_categories)
         self.mc_correct = mc_correct
-        self.algorithm = None
-        self.scale : list[Scale] = []
+        self.algorithm: BaseIRTAlgorithm | None = None
+        self.scale: list[Scale] = []
 
-        self._evaluate = None
-        self._plot = None
+        self._evaluate: Evaluator | None = None
+        self._plot: Plotter | None = None
+
+    def _require_algorithm(self) -> BaseIRTAlgorithm:
+        if self.algorithm is None:
+            raise AttributeError("Model has not been trained yet")
+        return self.algorithm
 
     @property
-    def evaluate(self):
+    def evaluate(self) -> Evaluator:
         """
         Various methods for IRT model evaluation as described in :class:`irtorch.Evaluator`.
 
@@ -64,11 +85,12 @@ class BaseIRTModel(ABC, nn.Module):
         """
         if self._evaluate is None:
             from ..evaluator import Evaluator
+
             self._evaluate = Evaluator(self)
         return self._evaluate
 
     @property
-    def plot(self):
+    def plot(self) -> Plotter:
         """
         Methods for IRT model plotting. An instance of :class:`irtorch.Plotter`.
 
@@ -79,6 +101,7 @@ class BaseIRTModel(ABC, nn.Module):
         """
         if self._plot is None:
             from ..plotter import Plotter
+
             self._plot = Plotter(self)
         return self._plot
 
@@ -98,12 +121,7 @@ class BaseIRTModel(ABC, nn.Module):
             Output tensor.
         """
 
-    def fit(
-        self,
-        train_data: torch.Tensor,
-        algorithm: BaseIRTAlgorithm,
-        **kwargs
-    ) -> None:
+    def fit(self, train_data: torch.Tensor, algorithm: BaseIRTAlgorithm, **kwargs) -> None:
         """
         Train the model.
 
@@ -202,7 +220,9 @@ class BaseIRTModel(ABC, nn.Module):
             3D tensor with dimensions (respondents, items, item categories)
         """
         reshaped_output = output.reshape(-1, self.max_item_responses)
-        return F.softmax(reshaped_output, dim=1).reshape(output.shape[0], self.items, self.max_item_responses)
+        return F.softmax(reshaped_output, dim=1).reshape(
+            output.shape[0], self.items, self.max_item_responses
+        )
 
     def item_probabilities(self, theta: torch.Tensor) -> torch.Tensor:
         """
@@ -221,12 +241,11 @@ class BaseIRTModel(ABC, nn.Module):
         output = self(theta)
         return self.probabilities_from_output(output)
 
-
     def log_likelihood(
         self,
         data: torch.Tensor,
         output: torch.Tensor,
-        missing_mask: torch.Tensor = None,
+        missing_mask: torch.Tensor | None = None,
         loss_reduction: str = "sum",
     ) -> torch.Tensor:
         """
@@ -261,7 +280,7 @@ class BaseIRTModel(ABC, nn.Module):
         ll = -F.cross_entropy(reshaped_output, data, reduction=loss_reduction)
         # For MML, we need the output to include missing values for missing item responses
         if loss_reduction == "none" and missing_mask is not None:
-            ll_masked = torch.full((respondents, ), torch.nan, device= ll.device)
+            ll_masked = torch.full((respondents,), torch.nan, device=ll.device)
             ll_masked[~missing_mask] = ll
             return ll_masked
 
@@ -286,9 +305,13 @@ class BaseIRTModel(ABC, nn.Module):
         item_probabilities = self.item_probabilities(theta)
         if self.mc_correct:
             item_scores = torch.zeros(
-                item_probabilities.shape[1], item_probabilities.shape[2], device=item_probabilities.device
+                item_probabilities.shape[1],
+                item_probabilities.shape[2],
+                device=item_probabilities.device,
             )
-            item_scores.scatter_(1, torch.tensor(self.mc_correct, device=item_probabilities.device).unsqueeze(1), 1)
+            item_scores.scatter_(
+                1, torch.tensor(self.mc_correct, device=item_probabilities.device).unsqueeze(1), 1
+            )
         else:
             item_scores = torch.arange(
                 item_probabilities.shape[2], device=item_probabilities.device
@@ -345,14 +368,18 @@ class BaseIRTModel(ABC, nn.Module):
         theta = theta.clone().requires_grad_(True)
 
         def compute_expected_scores(theta_single):
-            return self.expected_scores(theta_single.unsqueeze(0), return_item_scores=True).squeeze(0)
+            return self.expected_scores(theta_single.unsqueeze(0), return_item_scores=True).squeeze(
+                0
+            )
 
         logger.info("Computing expected item score gradients...")
         # vectorized version of jacobian
         gradients = torch.vmap(torch.func.jacrev(compute_expected_scores))(theta)
 
         if not self.mc_correct and rescale_by_item_score:
-            gradients = gradients / (torch.tensor(self.item_categories, device=theta.device) - 1).view(1, -1, 1)
+            gradients = gradients / (
+                torch.tensor(self.item_categories, device=theta.device) - 1
+            ).view(1, -1, 1)
 
         if rescale and self.scale:
             gradients = self._rescale_gradients(gradients, theta)
@@ -381,12 +408,11 @@ class BaseIRTModel(ABC, nn.Module):
         transform_jacobian = self.theta_transform_jacobian(theta)
         transform_jacobian_T = transform_jacobian.transpose(1, 2)
         transform_jacobian_T = transform_jacobian_T.repeat_interleave(
-            int(non_transform_gradients.shape[0]/transform_jacobian_T.shape[0]),
-            dim=0
+            int(non_transform_gradients.shape[0] / transform_jacobian_T.shape[0]), dim=0
         )
         gradients = torch.linalg.solve(transform_jacobian_T, non_transform_gradients)
-        gradients[gradients.isnan()] = 0.
-        gradients[gradients == torch.inf] = 0.
+        gradients[gradients.isnan()] = 0.0
+        gradients[gradients == torch.inf] = 0.0
         # transpose back to original shape
         gradients = gradients.view(original_shape)
         return gradients
@@ -395,7 +421,7 @@ class BaseIRTModel(ABC, nn.Module):
         self,
         theta: torch.Tensor,
         item: bool = True,
-        degrees: list[int] = None,
+        degrees: list[int] | None = None,
         rescale: bool = True,
     ) -> torch.Tensor:
         r"""
@@ -451,19 +477,23 @@ class BaseIRTModel(ABC, nn.Module):
         # squared gradient matrices for each latent variable
         # Uses einstein summation with batch permutation ...
         squared_grad_matrices = torch.einsum("...i,...j->...ij", gradients, gradients)
-        information_matrices = squared_grad_matrices / probabilities.unsqueeze(-1).unsqueeze(-1).expand_as(squared_grad_matrices)
-        information_matrices = information_matrices.nansum(dim=2) # sum over item categories
+        information_matrices = squared_grad_matrices / probabilities.unsqueeze(-1).unsqueeze(
+            -1
+        ).expand_as(squared_grad_matrices)
+        information_matrices = information_matrices.nansum(dim=2)  # sum over item categories
 
         if degrees is not None and theta.shape[1] > 1:
             cos_degrees = torch.tensor(degrees).float().deg2rad_().cos_()
             # For each theta and item: Matrix multiplication cos_degrees^T @ information_matrix @ cos_degrees
-            information = torch.einsum("i,...ij,j->...", cos_degrees, information_matrices, cos_degrees)
+            information = torch.einsum(
+                "i,...ij,j->...", cos_degrees, information_matrices, cos_degrees
+            )
         else:
             information = information_matrices
 
         if item:
             return information.detach()
-        return information.detach().nansum(dim=1) # sum over items
+        return information.detach().nansum(dim=1)  # sum over items
 
     def item_theta_relationship_directions(self, theta: torch.Tensor) -> torch.Tensor:
         """
@@ -550,7 +580,7 @@ class BaseIRTModel(ABC, nn.Module):
         standard_errors: bool = False,
         theta_estimation: str = "ML",
         lbfgs_learning_rate: float = 0.2,
-        eap_theta_integration_points: int = None,
+        eap_theta_integration_points: int | None = None,
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
         rescale: bool = True,
     ):
@@ -584,7 +614,9 @@ class BaseIRTModel(ABC, nn.Module):
         if theta_estimation not in ["NN", "ML", "EAP", "MAP"]:
             raise ValueError("Invalid theta_estimation. Choose either 'NN', 'ML', 'EAP' or 'MAP'.")
         if standard_errors and theta_estimation not in ["ML", "NN", "EAP"]:
-            raise ValueError("Standard errors are only available for theta scores with ML, NN, or EAP estimation.")
+            raise ValueError(
+                "Standard errors are only available for theta scores with ML, NN, or EAP estimation."
+            )
         if not hasattr(self.algorithm, "encoder") and theta_estimation == "NN":
             raise ValueError("NN estimation is only available for autoencoder models.")
 
@@ -593,70 +625,97 @@ class BaseIRTModel(ABC, nn.Module):
             data = data.view(1, -1)
 
         if theta_estimation == "EAP":
-            theta = self._eap_theta_scores(data, eap_theta_integration_points, standard_errors)
+            eap_result = self._eap_theta_scores(data, eap_theta_integration_points, standard_errors)
             if standard_errors:
                 if rescale and self.scale:
-                    raise NotImplementedError("Rescaling standard errors for EAP is not implemented yet.")
-                return theta[0], theta[1]
+                    raise NotImplementedError(
+                        "Rescaling standard errors for EAP is not implemented yet."
+                    )
+                if isinstance(eap_result, tuple):
+                    return eap_result[0], eap_result[1]
+                raise RuntimeError("Expected (scores, standard_errors) tuple from EAP estimation.")
+            theta = eap_result[0] if isinstance(eap_result, tuple) else eap_result
         else:
-            if hasattr(self.algorithm, "one_hot_encoded"):
+            algorithm: Any = self.algorithm
+            if algorithm is not None and hasattr(algorithm, "one_hot_encoded"):
                 if data.isnan().any() or data.eq(-1).any():
-                    if self.algorithm.imputation_method is not None:
+                    if algorithm.imputation_method is not None:
                         encoder_data = impute_missing_internal(
-                            data = data,
-                            method=self.algorithm.imputation_method,
+                            data=data,
+                            method=algorithm.imputation_method,
                         )
-                    elif not self.algorithm.one_hot_encoded:
-                        raise ValueError("The algorithm encoder does not use one-hot encoded data, and autoencoder does not have a pre-specified imputation method. Please impute beforehand.")
+                    elif not algorithm.one_hot_encoded:
+                        raise ValueError(
+                            "The algorithm encoder does not use one-hot encoded data, and autoencoder does not have a pre-specified imputation method. Please impute beforehand."
+                        )
                     else:
                         encoder_data = data
                 else:
                     encoder_data = data
 
-                if self.algorithm.one_hot_encoded:
+                if algorithm.one_hot_encoded:
                     encoder_data = one_hot_encode_test_data(encoder_data, self.item_categories)
-                    theta = self.algorithm.theta_scores(encoder_data).clone()
+                    theta = algorithm.theta_scores(encoder_data).clone()
                 else:
-                    theta = self.algorithm.theta_scores(encoder_data).clone()
+                    theta = algorithm.theta_scores(encoder_data).clone()
             else:
-                if hasattr(self.algorithm, "training_theta_scores") and self.algorithm.training_theta_scores is not None:
-                    logger.info("Finding training data theta scores to use as initial theta estimates...")
+                if (
+                    algorithm is not None
+                    and hasattr(algorithm, "training_theta_scores")
+                    and algorithm.training_theta_scores is not None
+                ):
+                    logger.info(
+                        "Finding training data theta scores to use as initial theta estimates..."
+                    )
                     theta = self._initial_theta_from_training_data(data, device=device)
                 else:
                     theta = torch.zeros(data.shape[0], self.latent_variables).float()
 
             if theta_estimation in ["ML", "MAP"]:
-                theta = self._ml_map_theta_scores(data, theta, theta_estimation, learning_rate=lbfgs_learning_rate, device=device)
+                theta = self._ml_map_theta_scores(
+                    data, theta, theta_estimation, learning_rate=lbfgs_learning_rate, device=device
+                )
 
-        if rescale and self.scale:
-            return_theta = self.transform_theta(theta)
-        else:
-            return_theta = theta
+        return_theta = self.transform_theta(theta) if rescale and self.scale else theta
 
         if standard_errors:
+            algorithm_se: Any = self.algorithm
             if theta_estimation in ["ML", "NN"]:
-                if hasattr(self.algorithm, 'latent_mean_se') and theta_estimation == "NN":
-                    theta_orig, se = self.algorithm.latent_mean_se(encoder_data)
+                if (
+                    algorithm_se is not None
+                    and hasattr(algorithm_se, "latent_mean_se")
+                    and theta_estimation == "NN"
+                ):
+                    theta_orig, se = algorithm_se.latent_mean_se(encoder_data)
                     if rescale and self.scale:
-                        var = torch.diag_embed(se)**2
+                        var = torch.diag_embed(se) ** 2
                         # delta method for transformed standard errors by assuming uncorrelated original thetas
                         jacobian = self.theta_transform_jacobian(theta_orig)
-                        se = torch.sqrt(torch.einsum("...ij,...jk,...ik->...i", jacobian, var, jacobian))
+                        se = torch.sqrt(
+                            torch.einsum("...ij,...jk,...ik->...i", jacobian, var, jacobian)
+                        )
                 else:
                     fisher_info = self.information(theta, item=True, degrees=None, rescale=rescale)
                     # remove items with missing responses
                     remove_missing = True
-                    if hasattr(self.algorithm, "one_hot_encoded"):
-                        if self.algorithm.one_hot_encoded:
-                            remove_missing = False
+                    if (
+                        algorithm_se is not None
+                        and hasattr(algorithm_se, "one_hot_encoded")
+                        and algorithm_se.one_hot_encoded
+                    ):
+                        remove_missing = False
                     if remove_missing:
-                        fisher_info = fisher_info.masked_fill(get_missing_mask(data)[:, :, None, None], 0.0)
+                        fisher_info = fisher_info.masked_fill(
+                            get_missing_mask(data)[:, :, None, None], 0.0
+                        )
                         fisher_info = fisher_info.sum(dim=1)
                     else:
                         fisher_info = fisher_info.nansum(dim=1)
-                    se = 1/torch.einsum("...ii->...i", fisher_info).sqrt()
+                    se = 1 / torch.einsum("...ii->...i", fisher_info).sqrt()
                 return return_theta, se
-            logger.warning("Standard errors are only implemented for theta scores with ML or NN estimation.")
+            logger.warning(
+                "Standard errors are only implemented for theta scores with ML or NN estimation."
+            )
 
         return return_theta
 
@@ -679,14 +738,18 @@ class BaseIRTModel(ABC, nn.Module):
         try:
             self.to(device)
             data = data.to(device)
+            if self.algorithm is None or self.algorithm.training_theta_scores is None:
+                raise AttributeError("Model has no training theta scores.")
             training_thetas = self.algorithm.training_theta_scores.to(device)
             max_size = 1e6
             if data.shape[0] * training_thetas.shape[0] > max_size:
                 if data.shape[0] > 5e5:
-                    logger.info("Large dataset of more than half a million respondents. Setting initial theta estimates to the median training data theta scores.")
+                    logger.info(
+                        "Large dataset of more than half a million respondents. Setting initial theta estimates to the median training data theta scores."
+                    )
                     return training_thetas.median(dim=0).values.repeat(data.shape[0], 1)
                 logger.info("Sampling training data theta scores to avoid running out of memory...")
-                sample_size = int(max_size/data.shape[0])
+                sample_size = int(max_size / data.shape[0])
                 # sample 1000 random indices
                 sampled_indices = torch.randperm(training_thetas.shape[0])[:sample_size]
                 training_thetas = training_thetas[sampled_indices]
@@ -702,7 +765,10 @@ class BaseIRTModel(ABC, nn.Module):
             lls = lls.view(logits.shape[0], -1).nansum(dim=1)
             lls = lls.view(data.shape[0], -1)
             best_theta_ind = lls.argmax(dim=1)
-            best_theta_ind = torch.arange(0, data.shape[0], device=device) * training_thetas.shape[0] + best_theta_ind
+            best_theta_ind = (
+                torch.arange(0, data.shape[0], device=device) * training_thetas.shape[0]
+                + best_theta_ind
+            )
             theta = theta[best_theta_ind, :]
         except Exception as e:
             logger.error("Error in initial theta estimation. Using all zeros. Error message: %s", e)
@@ -733,9 +799,11 @@ class BaseIRTModel(ABC, nn.Module):
 
         p = torch.linspace(0.0001, 0.9999, grid_points)
         quantiles = torch.special.ndtri(p)
-        return torch.cartesian_prod(*([quantiles] * self.latent_variables)).reshape(-1, self.latent_variables)
+        return torch.cartesian_prod(*([quantiles] * self.latent_variables)).reshape(
+            -1, self.latent_variables
+        )
 
-    def population_difficulty(self, theta: torch.Tensor = None) -> torch.Tensor:
+    def population_difficulty(self, theta: torch.Tensor | None = None) -> torch.Tensor:
         r"""
         The average population difficulty for each item. Ranges from 0 to 1.
 
@@ -769,13 +837,22 @@ class BaseIRTModel(ABC, nn.Module):
             theta = self._standard_normal_theta_grid()
         item_scores = self.expected_scores(theta, return_item_scores=True)
         if self.mc_correct:
-            item_scores = 1-item_scores
+            item_scores = 1 - item_scores
         else:
-            item_scores = item_scores / (torch.tensor(self.item_categories, device=theta.device) - 1)
-            item_scores = 1-item_scores
+            item_scores = item_scores / (
+                torch.tensor(self.item_categories, device=theta.device) - 1
+            )
+            item_scores = 1 - item_scores
         return item_scores.mean(dim=0)
 
-    def population_discrimination(self, theta: torch.Tensor = None, item_overall: bool = False, standard_normal_covariance: bool = True, rescale: bool = True, **kwargs) -> torch.Tensor:
+    def population_discrimination(
+        self,
+        theta: torch.Tensor | None = None,
+        item_overall: bool = False,
+        standard_normal_covariance: bool = True,
+        rescale: bool = True,
+        **kwargs,
+    ) -> torch.Tensor:
         r"""
         The average population discrimination for each item.
         Relatively large values means that an item is good at distinguishing between higher and lower ability respondents for the population supplied by the theta argument.
@@ -825,7 +902,9 @@ class BaseIRTModel(ABC, nn.Module):
         """
         if theta is None:
             theta = self._standard_normal_theta_grid()
-        item_gradients = self.expected_item_score_gradients(theta, rescale_by_item_score=True, rescale=rescale, **kwargs)
+        item_gradients = self.expected_item_score_gradients(
+            theta, rescale_by_item_score=True, rescale=rescale, **kwargs
+        )
         if item_overall:
             # Covariance-weighted norm: sqrt(g^T Sigma_theta g)
             if standard_normal_covariance:
@@ -835,7 +914,7 @@ class BaseIRTModel(ABC, nn.Module):
                 if sigma.dim() == 0:  # 1D edge case: torch.cov returns scalar for single variable
                     sigma = sigma.view(1, 1)
             # item_gradients: (N, J, D); compute quadratic form g^T @ sigma @ g for each (N, J)
-            sigma_g = torch.einsum('njd,de->nje', item_gradients, sigma)  # (N, J, D)
+            sigma_g = torch.einsum("njd,de->nje", item_gradients, sigma)  # (N, J, D)
             g_sigma_g = (item_gradients * sigma_g).sum(dim=-1)  # (N, J)
             item_gradients = g_sigma_g.clamp(min=0).sqrt()  # (N, J)
         return item_gradients.mean(dim=0)
@@ -847,7 +926,7 @@ class BaseIRTModel(ABC, nn.Module):
         initial_theta_scores: torch.Tensor | None = None,
         theta_estimation: str = "ML",
         learning_rate: float = 0.3,
-        device: str = "cuda" if torch.cuda.is_available() else "cpu"
+        device: str = "cuda" if torch.cuda.is_available() else "cpu",
     ) -> torch.Tensor:
         """
         Get the latent scores from test data using an already fitted model.
@@ -871,16 +950,30 @@ class BaseIRTModel(ABC, nn.Module):
             A torch.Tensor with the theta scores. The columns are latent variables and rows are respondents.
         """
         try:
-            if theta_estimation == "MAP": # Approximate prior
-                if hasattr(self.algorithm, "training_theta_scores") and self.algorithm.training_theta_scores is not None:
-                    train_theta_scores = self.algorithm.training_theta_scores
+            algorithm: Any = self.algorithm
+            if theta_estimation == "MAP":  # Approximate prior
+                if (
+                    algorithm is not None
+                    and hasattr(algorithm, "training_theta_scores")
+                    and algorithm.training_theta_scores is not None
+                ):
+                    train_theta_scores = algorithm.training_theta_scores
                     # Center the data and compute the covariance matrix.
                     mean_centered_theta_scores = train_theta_scores - train_theta_scores.mean(dim=0)
-                    cov_matrix = mean_centered_theta_scores.T @ mean_centered_theta_scores / (train_theta_scores.shape[0] - 1)
+                    cov_matrix = (
+                        mean_centered_theta_scores.T
+                        @ mean_centered_theta_scores
+                        / (train_theta_scores.shape[0] - 1)
+                    )
                     # Create prior (multivariate normal distribution).
-                    prior_density = MultivariateNormal(torch.zeros(train_theta_scores.shape[1]).to(device), cov_matrix.to(device))
-                elif hasattr(self.algorithm, "covariance_matrix"):
-                    prior_density = MultivariateNormal(torch.zeros(self.latent_variables).to(device), self.algorithm.covariance_matrix.to(device))
+                    prior_density = MultivariateNormal(
+                        torch.zeros(train_theta_scores.shape[1]).to(device), cov_matrix.to(device)
+                    )
+                elif algorithm is not None and hasattr(algorithm, "covariance_matrix"):
+                    prior_density = MultivariateNormal(
+                        torch.zeros(self.latent_variables).to(device),
+                        algorithm.covariance_matrix.to(device),
+                    )
 
             # Ensure model parameters gradients are not updated
             self.requires_grad_(False)
@@ -899,19 +992,27 @@ class BaseIRTModel(ABC, nn.Module):
             # Initial guess for the theta_scores are the outputs from the encoder
             optimized_theta_scores = initial_theta_scores.clone().detach().requires_grad_(True)
 
-            optimizer = torch.optim.LBFGS([optimized_theta_scores], lr = learning_rate)
-            loss_history = []
+            optimizer = torch.optim.LBFGS([optimized_theta_scores], lr=learning_rate)
+            loss_history: list[float] = []
             tolerance = 1e-8
 
             logger.info("Optimizing theta scores...")
             missing_mask = get_missing_mask(data)
+
             def closure():
                 optimizer.zero_grad()
                 forward_output = self(optimized_theta_scores)
-                if theta_estimation == "MAP": # maximize -log likelihood - log prior
-                    loss = -self.log_likelihood(data, forward_output, missing_mask, loss_reduction = "sum") - prior_density.log_prob(optimized_theta_scores).sum()
-                else: # maximize -log likelihood for ML
-                    loss = -self.log_likelihood(data, forward_output, missing_mask, loss_reduction = "sum")
+                if theta_estimation == "MAP":  # maximize -log likelihood - log prior
+                    loss = (
+                        -self.log_likelihood(
+                            data, forward_output, missing_mask, loss_reduction="sum"
+                        )
+                        - prior_density.log_prob(optimized_theta_scores).sum()
+                    )
+                else:  # maximize -log likelihood for ML
+                    loss = -self.log_likelihood(
+                        data, forward_output, missing_mask, loss_reduction="sum"
+                    )
                 loss.backward()
                 return loss
 
@@ -919,21 +1020,28 @@ class BaseIRTModel(ABC, nn.Module):
                 optimizer.step(closure)
                 with torch.no_grad():
                     forward_output = self(optimized_theta_scores)
-                    if theta_estimation == "MAP": # maximize -log likelihood - log prior
-                        loss = -self.log_likelihood(data, forward_output, missing_mask, loss_reduction = "sum") - prior_density.log_prob(optimized_theta_scores).sum()
-                    else: # maximize -log likelihood for ML
-                        loss = -self.log_likelihood(data, forward_output, missing_mask, loss_reduction = "sum")
+                    if theta_estimation == "MAP":  # maximize -log likelihood - log prior
+                        loss = (
+                            -self.log_likelihood(
+                                data, forward_output, missing_mask, loss_reduction="sum"
+                            )
+                            - prior_density.log_prob(optimized_theta_scores).sum()
+                        )
+                    else:  # maximize -log likelihood for ML
+                        loss = -self.log_likelihood(
+                            data, forward_output, missing_mask, loss_reduction="sum"
+                        )
                     loss = loss.item()
 
                 denominator = data.numel()
                 logger.debug("Iteration %d: Current Loss = %.4f", i + 1, loss)
                 if len(loss_history) > 0 and abs(loss - loss_history[-1]) / denominator < tolerance:
-                    logger.info("Converged at iteration %s.", i+1)
+                    logger.info("Converged at iteration %s.", i + 1)
                     break
 
                 loss_history.append(loss)
         except Exception as e:
-            logger.error("Error in %s iteration %s: %s", theta_estimation, i+1, e)
+            logger.error("Error in %s iteration %s: %s", theta_estimation, i + 1, e)
             raise e
         finally:
             # Reset requires_grad train model later
@@ -943,7 +1051,9 @@ class BaseIRTModel(ABC, nn.Module):
         return optimized_theta_scores
 
     @torch.no_grad()
-    def _eap_theta_scores(self, data: torch.Tensor, grid_points: int | None = None, return_se: bool = False) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+    def _eap_theta_scores(
+        self, data: torch.Tensor, grid_points: int | None = None, return_se: bool = False
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """
         Get the latent theta scores from test data using an already fitted model.
 
@@ -962,31 +1072,35 @@ class BaseIRTModel(ABC, nn.Module):
             If return_se is True: A tuple (theta_scores, standard_errors).
         """
         if self.latent_variables > 4:
-                    raise ValueError("EAP is not implemented for more than 4 latent variables because of large integration grid.")
-                    
+            raise ValueError(
+                "EAP is not implemented for more than 4 latent variables because of large integration grid."
+            )
+
         # Get grid for integration.
         if grid_points is None:
-            grid_points = {
-                1: 200,
-                2: 15,
-                3: 7,
-                4: 5
-            }.get(self.latent_variables, 15)
+            grid_points = {1: 200, 2: 15, 3: 7, 4: 5}.get(self.latent_variables, 15)
 
-        if self.algorithm.training_theta_scores is None:
+        algorithm: Any = self.algorithm
+        if algorithm is None or algorithm.training_theta_scores is None:
             grid_values = torch.linspace(-3, 3, grid_points)
-            theta_grid = torch.cartesian_prod(*([grid_values] * self.latent_variables)).reshape(-1, self.latent_variables)
+            theta_grid = torch.cartesian_prod(*([grid_values] * self.latent_variables)).reshape(
+                -1, self.latent_variables
+            )
 
-            if hasattr(self.algorithm, "covariance_matrix"):
-                cov_matrix = self.algorithm.covariance_matrix
+            if algorithm is not None and hasattr(algorithm, "covariance_matrix"):
+                cov_matrix = algorithm.covariance_matrix
             else:
                 cov_matrix = torch.eye(self.latent_variables)
         else:
-            train_theta_scores = self.algorithm.training_theta_scores.to("cpu")
+            train_theta_scores = algorithm.training_theta_scores.to("cpu")
             theta_grid = self._theta_grid(train_theta_scores, grid_size=grid_points)
             # Center the data and compute the covariance matrix.
             mean_centered_theta_scores = train_theta_scores - train_theta_scores.mean(dim=0)
-            cov_matrix = mean_centered_theta_scores.T @ mean_centered_theta_scores / (train_theta_scores.shape[0] - 1)
+            cov_matrix = (
+                mean_centered_theta_scores.T
+                @ mean_centered_theta_scores
+                / (train_theta_scores.shape[0] - 1)
+            )
 
         # Create prior (multivariate normal distribution).
         means = torch.zeros(self.latent_variables)
@@ -998,68 +1112,82 @@ class BaseIRTModel(ABC, nn.Module):
         batch_size = 100
         expected_theta_list = []
         se_list = []
-        
+
         # Compute logits for the grid once
-        logits_grid = self(theta_grid) # (grid_points, items, cats)
+        logits_grid = self(theta_grid)  # (grid_points, items, cats)
 
         for i in range(0, data.shape[0], batch_size):
-            batch_data = data[i:i+batch_size]
-            
+            batch_data = data[i : i + batch_size]
+
             # Replicate for grid
             replicated_data = batch_data.repeat_interleave(theta_grid.shape[0], dim=0)
-            
+
             replicated_logits = logits_grid.repeat(batch_data.shape[0], 1, 1)
-            
+
             batch_log_prior = log_prior.repeat(batch_data.shape[0])
             missing_mask = get_missing_mask(replicated_data)
-            
-            grid_log_likelihoods = self.log_likelihood(replicated_data, replicated_logits, missing_mask, loss_reduction = "none")
-            grid_log_likelihoods = grid_log_likelihoods.view(-1, data.shape[1]).nansum(dim=1) # sum likelihood over items
+
+            grid_log_likelihoods = self.log_likelihood(
+                replicated_data, replicated_logits, missing_mask, loss_reduction="none"
+            )
+            grid_log_likelihoods = grid_log_likelihoods.view(-1, data.shape[1]).nansum(
+                dim=1
+            )  # sum likelihood over items
 
             # Approximate integration integral(p(x|theta)*p(theta)dtheta)
             # p(x|theta)p(theta) / sum(p(x|theta)p(theta)) needs to sum to 1 for each respondent response pattern.
-            log_posterior = (batch_log_prior + grid_log_likelihoods).view(-1, theta_grid.shape[0]) # each row is one respondent
-            
+            log_posterior = (batch_log_prior + grid_log_likelihoods).view(
+                -1, theta_grid.shape[0]
+            )  # each row is one respondent
+
             # convert to float 64 to prevent 0 probabilities
             exp_log_posterior = log_posterior.to(dtype=torch.float64).exp()
             # Normalize posterior so it sums to 1 across the grid for each person
-            posterior = (exp_log_posterior.T / exp_log_posterior.sum(dim=1)).T.view(-1, 1) # transform to one column
+            posterior = (exp_log_posterior.T / exp_log_posterior.sum(dim=1)).T.view(
+                -1, 1
+            )  # transform to one column
 
             # Get expected theta (EAP Score)
             # replicated_theta_grid for this batch
             batch_replicated_theta_grid = theta_grid.repeat(batch_data.shape[0], 1)
-            
+
             posterior_times_theta = batch_replicated_theta_grid * posterior
-            weighted_grid = posterior_times_theta.reshape(-1, theta_grid.shape[0], posterior_times_theta.shape[1])
-            
+            weighted_grid = posterior_times_theta.reshape(
+                -1, theta_grid.shape[0], posterior_times_theta.shape[1]
+            )
+
             # Sum over the grid dimension to get the mean
             batch_theta_scores = weighted_grid.sum(dim=1)
             expected_theta_list.append(batch_theta_scores.to(dtype=torch.float32))
 
             if return_se:
                 # Calculate Variance: sum( posterior * (theta - theta_hat)^2 )
-                
+
                 # Reshape for broadcasting: (batch, grid, latent)
-                grid_reshaped = batch_replicated_theta_grid.view(batch_data.shape[0], theta_grid.shape[0], -1)
-                
+                grid_reshaped = batch_replicated_theta_grid.view(
+                    batch_data.shape[0], theta_grid.shape[0], -1
+                )
+
                 # Reshape posterior: (batch, grid, 1)
                 posterior_reshaped = posterior.view(batch_data.shape[0], theta_grid.shape[0], 1)
-                
+
                 # Reshape scores: (batch, 1, latent)
-                scores_reshaped = batch_theta_scores.unsqueeze(1).to(dtype=torch.float64) # Keep precision
-                
+                scores_reshaped = batch_theta_scores.unsqueeze(1).to(
+                    dtype=torch.float64
+                )  # Keep precision
+
                 # Variance calculation
                 squared_diff = (grid_reshaped - scores_reshaped).pow(2)
                 variance = (squared_diff * posterior_reshaped).sum(dim=1)
-                
+
                 se_list.append(variance.sqrt().to(dtype=torch.float32))
 
         scores = torch.cat(expected_theta_list, dim=0)
-        
+
         if return_se:
             se_scores = torch.cat(se_list, dim=0)
             return scores, se_scores
-            
+
         return scores
 
     @torch.no_grad()
@@ -1084,12 +1212,15 @@ class BaseIRTModel(ABC, nn.Module):
         min_vals, _ = theta_scores.min(dim=0)
         max_vals, _ = theta_scores.max(dim=0)
         # add / remove 0.25 times the diff minus max and min in the training data
-        plus_minus = (max_vals-min_vals) * 0.25
+        plus_minus = (max_vals - min_vals) * 0.25
         min_vals = min_vals - plus_minus
         max_vals = max_vals + plus_minus
 
         # Using linspace to generate a range between min and max for each latent variable
-        grids = [torch.linspace(min_val, max_val, grid_size) for min_val, max_val in zip(min_vals, max_vals)]
+        grids = [
+            torch.linspace(min_val, max_val, grid_size)
+            for min_val, max_val in zip(min_vals, max_vals, strict=True)
+        ]
 
         # Use torch.cartesian_prod to generate all combinations of the tensors in grid
         result = torch.cartesian_prod(*grids)

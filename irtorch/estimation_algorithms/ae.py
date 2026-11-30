@@ -1,39 +1,45 @@
-import logging
 import copy
+import logging
 import math
+from typing import Any
+
 import torch
-from irtorch.models import BaseIRTModel
-from irtorch.estimation_algorithms import BaseIRTAlgorithm
-from irtorch.estimation_algorithms.encoders import StandardEncoder
+from torch.utils.data import DataLoader
+
+from irtorch.estimation_algorithms.base_irt_algorithm import BaseIRTAlgorithm
+from irtorch.estimation_algorithms.encoders import BaseEncoder, StandardEncoder
 from irtorch.irt_dataset import PytorchIRTDataset
+from irtorch.models import BaseIRTModel
 
 logger = logging.getLogger("irtorch")
+
 
 class AE(BaseIRTAlgorithm):
     """
     Autoencoder neural network for fitting IRT models.
     """
-    def __init__(self):
+
+    def __init__(self) -> None:
         super().__init__()
         self.one_hot_encoded = True
         self.batch_normalization = False
-        self.encoder = None
-        self.imputation_method = None
-        self.data_loader = None
-        self.optimizer = None
-        self.item_categories = None
-        self.mc_correct = None
-        self.training_history = {
+        self.encoder: BaseEncoder | None = None
+        self.imputation_method: str | None = None
+        self.data_loader: DataLoader | None = None
+        self.optimizer: torch.optim.Optimizer | None = None
+        self.item_categories: list[int] | None = None
+        self.mc_correct: list[int] | None = None
+        self.training_history: dict[str, list[float]] = {
             "train_loss": [],
         }
-        self.best_model_state = None
-        self.batch_mean_losses = []
-        self.best_avg_loss = float("Inf"), 0
+        self.best_model_state: dict[str, Any] | None = None
+        self.batch_mean_losses: list[float] = []
+        self.best_avg_loss: tuple[float, int] = (float("Inf"), 0)
         self.total_iterations = 0
         self.lr_update_count = 0
         self.evaluation_interval_size = 60
 
-    def fit(
+    def fit(  # type: ignore[override]
         self,
         model: BaseIRTModel,
         train_data: torch.Tensor,
@@ -45,7 +51,7 @@ class AE(BaseIRTAlgorithm):
         max_epochs: int = 10000,
         batch_size: int | None = None,
         batch_normalization_encoder: bool = False,
-        nonlinear_encoder: torch.nn.Module = torch.nn.ELU(),
+        nonlinear_encoder: torch.nn.Module | None = None,
         hidden_layers_encoder: list[int] | None = None,
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
     ):
@@ -62,7 +68,7 @@ class AE(BaseIRTAlgorithm):
             Whether or not to one-hot encode the train data as encoder input inside this fit method. (default is True)
         imputation_method : str, optional
             The method to use for imputing missing data for the encoder. For options see :func:`irtorch.utils.impute_missing`.
-            Only methods not relying on a fitted model can be used. 
+            Only methods not relying on a fitted model can be used.
             Note that missing values are removed from the loss calculation even after imputation.
             If you do not want this, do the imputation to your dataset before fitting. (default is None and only works for one-hot encoded inputs)
         learning_rate : float, optional
@@ -84,7 +90,7 @@ class AE(BaseIRTAlgorithm):
         device : str, optional
             The device to run the model on. (default is "cuda" if available else "cpu".)
         """
-        super().fit(model = model, train_data = train_data)
+        super().fit(model=model, train_data=train_data)
         # Re-initialize the training history
         self.training_history = {
             "train_loss": [],
@@ -109,8 +115,13 @@ class AE(BaseIRTAlgorithm):
         else:
             input_dim = len(model.item_categories)
 
-        if hidden_layers_encoder is None:  # 1 layer with 2x number of categories as neurons is default
+        if (
+            hidden_layers_encoder is None
+        ):  # 1 layer with 2x number of categories as neurons is default
             hidden_layers_encoder = [2 * sum(model.item_categories)]
+
+        if nonlinear_encoder is None:
+            nonlinear_encoder = torch.nn.ELU()
 
         self.encoder = StandardEncoder(
             input_dim=input_dim,
@@ -128,7 +139,7 @@ class AE(BaseIRTAlgorithm):
             one_hot_encoded=self.one_hot_encoded,
             item_categories=model.item_categories,
             imputation_method=imputation_method,
-            mc_correct=model.mc_correct
+            mc_correct=model.mc_correct,
         )
         self.data_loader = torch.utils.data.DataLoader(
             train_data_irt,
@@ -138,7 +149,9 @@ class AE(BaseIRTAlgorithm):
         )
 
         self.optimizer = torch.optim.Adam(
-            list(self.encoder.parameters()) + list(model.parameters()), lr=learning_rate, amsgrad=True
+            list(self.encoder.parameters()) + list(model.parameters()),
+            lr=learning_rate,
+            amsgrad=True,
         )
 
         # Reduce learning rate when loss stops decreasing ("min")
@@ -158,9 +171,9 @@ class AE(BaseIRTAlgorithm):
 
         # store the latent theta scores of the training data
         # used for more efficient computation when using other methods
-        self.training_theta_scores = self.theta_scores(
-            train_data_irt.input_data.to("cpu")
-        ).clone().detach()
+        self.training_theta_scores = (
+            self.theta_scores(train_data_irt.input_data.to("cpu")).clone().detach()
+        )
 
     def _training_loop(
         self,
@@ -188,13 +201,24 @@ class AE(BaseIRTAlgorithm):
                 break
 
         # Load the best model state
-        if self.best_model_state is not None:
+        if (
+            self.best_model_state is not None
+            and self.encoder is not None
+            and self.optimizer is not None
+        ):
             model.load_state_dict(self.best_model_state["state_dict_model"])
             self.encoder.load_state_dict(self.best_model_state["state_dict_encoder"])
             self.optimizer.load_state_dict(self.best_model_state["optimizer"])
-            logger.info("Best model found after %d iterations (%d interval updates) with interval averaged loss %.4f.", self.best_avg_loss[1], self.best_avg_loss[1]/self.evaluation_interval_size, self.best_avg_loss[0])
+            logger.info(
+                "Best model found after %d iterations (%d interval updates) with interval averaged loss %.4f.",
+                self.best_avg_loss[1],
+                self.best_avg_loss[1] / self.evaluation_interval_size,
+                self.best_avg_loss[0],
+            )
 
-    def _train_step(self, model: BaseIRTModel, epoch: int, learning_rate_updates_before_stopping: int = 5) -> float:
+    def _train_step(
+        self, model: BaseIRTModel, epoch: int, learning_rate_updates_before_stopping: int = 5
+    ) -> float:
         """
         Perform a training step for the model.
 
@@ -212,10 +236,12 @@ class AE(BaseIRTAlgorithm):
         float
             The loss after the training step.
         """
+        if self.encoder is None or self.optimizer is None or self.data_loader is None:
+            raise RuntimeError("AE training state is not initialized.")
         self.encoder.train()
         model.train()
-        epoch_mean_loss = 0
-        learning_rate = self.optimizer.param_groups[0]['lr']
+        epoch_mean_loss = 0.0
+        learning_rate = self.optimizer.param_groups[0]["lr"]
         for _, (batch, mask, input_batch, _) in enumerate(self.data_loader):
             # small batches leads to inaccurate batch variance, so we drop the last few observations
             if batch.shape[0] < 4 and self.batch_normalization:
@@ -223,7 +249,9 @@ class AE(BaseIRTAlgorithm):
             self.optimizer.zero_grad(set_to_none=True)
             batch_loss = self._train_batch(model, input_batch, batch, mask)
             if torch.isnan(batch_loss):
-                logger.warning("Batch loss is nan. Try increasing batch size or lowering the learning rate.")
+                logger.warning(
+                    "Batch loss is nan. Try increasing batch size or lowering the learning rate."
+                )
                 return float("nan")
 
             batch_loss.backward()
@@ -246,32 +274,43 @@ class AE(BaseIRTAlgorithm):
                 self.batch_mean_losses.pop(0)
 
             # Update the learning rate scheduler every self.evaluation_interval_size iterations if no improvement
-            if (self.total_iterations) % self.evaluation_interval_size == 0 and self.total_iterations != 1:
+            if (
+                self.total_iterations
+            ) % self.evaluation_interval_size == 0 and self.total_iterations != 1:
                 mean_loss = sum(self.batch_mean_losses) / len(self.batch_mean_losses)
                 self.training_history["train_loss"].append(mean_loss)
                 self.scheduler.step(mean_loss)
 
                 # Check if the learning rate has been updated
-                if learning_rate != self.optimizer.param_groups[0]['lr']:
+                if learning_rate != self.optimizer.param_groups[0]["lr"]:
                     self.lr_update_count += 1
-                    learning_rate = self.optimizer.param_groups[0]['lr']
-                
+                    learning_rate = self.optimizer.param_groups[0]["lr"]
+
                 if mean_loss < self.best_avg_loss[0]:
                     self.best_avg_loss = mean_loss, self.total_iterations
                     self.best_model_state = {
                         "state_dict_model": copy.deepcopy(model.state_dict()),
                         "state_dict_encoder": copy.deepcopy(self.encoder.state_dict()),
-                        "optimizer": copy.deepcopy(self.optimizer.state_dict()) 
+                        "optimizer": copy.deepcopy(self.optimizer.state_dict()),
                     }
-                
+
                 if self.lr_update_count >= learning_rate_updates_before_stopping:
-                    logger.info("Stopping training after %s learning rate updates.", learning_rate_updates_before_stopping)
+                    logger.info(
+                        "Stopping training after %s learning rate updates.",
+                        learning_rate_updates_before_stopping,
+                    )
                     break
 
         epoch_mean_loss /= len(self.data_loader)
         return epoch_mean_loss
 
-    def _train_batch(self, model: BaseIRTModel, input_batch: torch.Tensor, batch: torch.Tensor, missing_mask: torch.Tensor):
+    def _train_batch(
+        self,
+        model: BaseIRTModel,
+        input_batch: torch.Tensor,
+        batch: torch.Tensor,
+        missing_mask: torch.Tensor,
+    ):
         """
         Train the model on a batch of data.
 
@@ -285,12 +324,14 @@ class AE(BaseIRTAlgorithm):
             The batch of data for computing the loss.
         missing_mask : torch.Tensor
             The mask for missing data.
-            
+
         Returns
         -------
         torch.Tensor
             The loss after training on the batch.
         """
+        if self.encoder is None:
+            raise RuntimeError("AE encoder is not initialized.")
         outputs = model(self.encoder(input_batch))
         # check if all outputs are nan
         if torch.isnan(outputs).all():
@@ -313,17 +354,23 @@ class AE(BaseIRTAlgorithm):
         torch.Tensor
             A 2D tensor of latent scores. Rows are respondents and latent variables are columns.
         """
+        if self.encoder is None:
+            raise RuntimeError("AE must be fitted before computing theta scores.")
         data = data.contiguous()
 
         # If the model expects one-hot encoded data but the input is not, we process it.
         # We assume that if the input dimension matches the number of items, it is raw data.
-        if self.one_hot_encoded and data.shape[1] == len(self.item_categories):
+        if (
+            self.one_hot_encoded
+            and self.item_categories is not None
+            and data.shape[1] == len(self.item_categories)
+        ):
             dataset = PytorchIRTDataset(
                 data=data,
                 one_hot_encoded=True,
                 item_categories=self.item_categories,
                 imputation_method=self.imputation_method,
-                mc_correct=self.mc_correct
+                mc_correct=self.mc_correct,
             )
             data = dataset.input_data
 

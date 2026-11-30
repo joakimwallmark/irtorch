@@ -1,7 +1,9 @@
 import pandas as pd
 import torch
 from torch import nn
+
 from irtorch.models.base_irt_model import BaseIRTModel
+
 
 class OneParameterLogistic(BaseIRTModel):
     r"""
@@ -13,7 +15,7 @@ class OneParameterLogistic(BaseIRTModel):
         A 2D torch tensor with test data. Used to automatically compute the number of items. Columns are items and rows are respondents. (default is None)
     items : int
         Number of items.
-    
+
     Notes
     -----
     For an item :math:`j`, the model defines the probability for responding correctly as:
@@ -41,16 +43,17 @@ class OneParameterLogistic(BaseIRTModel):
     >>> model = OneParameterLogistic(items=80)
     >>> model.fit(train_data=data, algorithm=MML())
     """
+
     def __init__(
         self,
-        data: torch.Tensor = None,
-        items: int = None,
+        data: torch.Tensor | None = None,
+        items: int | None = None,
     ):
-        if items is None and data is None:
-            raise ValueError("Either items or data must be provided to initialize the model.")
         if data is not None:
             items = data.size(1)
-        super().__init__(latent_variables=1, item_categories = [2] * items)
+        elif items is None:
+            raise ValueError("Either items or data must be provided to initialize the model.")
+        super().__init__(latent_variables=1, item_categories=[2] * items)
 
         self.output_size = self.items * 2
         self.bias_param = nn.Parameter(torch.zeros(self.items))
@@ -60,13 +63,15 @@ class OneParameterLogistic(BaseIRTModel):
         first_category = first_category.reshape(-1)
 
         free_bias = 1 - first_category
+        self.free_bias: torch.Tensor
+        self.first_category: torch.Tensor
         self.register_buffer("free_bias", free_bias.bool())
         self.register_buffer("first_category", first_category.bool())
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
         nn.init.zeros_(self.bias_param)
-    
+
     def forward(self, theta: torch.Tensor) -> torch.Tensor:
         """
         Forward pass of the model.
@@ -74,7 +79,7 @@ class OneParameterLogistic(BaseIRTModel):
         Parameters
         ----------
         theta : torch.Tensor
-            2D tensor with latent variables. Rows are respondents and latent variables are columns. 
+            2D tensor with latent variables. Rows are respondents and latent variables are columns.
 
         Returns
         -------
@@ -104,7 +109,7 @@ class OneParameterLogistic(BaseIRTModel):
         return biases_df
 
     @torch.no_grad()
-    def item_theta_relationship_directions(self, theta:torch.Tensor = None) -> torch.Tensor:
+    def item_theta_relationship_directions(self, theta: torch.Tensor | None = None) -> torch.Tensor:
         """
         Get the relationship directions between each item and latent variable for a fitted model.
 
@@ -112,11 +117,10 @@ class OneParameterLogistic(BaseIRTModel):
         ----------
         theta : torch.Tensor, optional
             Not needed for this model. (default is None)
-            
+
         Returns
         -------
         torch.Tensor
             A 2D tensor with the relationships between the items and latent variables. Items are rows and latent variables are columns.
         """
         return torch.ones(self.items, 1)
-    

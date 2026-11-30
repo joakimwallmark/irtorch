@@ -1,5 +1,7 @@
 import logging
+
 logger = logging.getLogger("irtorch")
+
 
 def set_verbosity(level) -> None:
     """
@@ -28,4 +30,3 @@ def set_verbosity(level) -> None:
         logger.setLevel(logging.DEBUG)
     else:
         raise ValueError("Invalid verbosity level. Level should be 1, 2, 3, 4 or 5.")
-    

@@ -1,4 +1,11 @@
 from .base_encoder import BaseEncoder
+from .bounded_encoder import BoundedEncoder
 from .standard_encoder import StandardEncoder
 from .variational_encoder import VariationalEncoder
-from .bounded_encoder import BoundedEncoder
+
+__all__ = [
+    "BaseEncoder",
+    "BoundedEncoder",
+    "StandardEncoder",
+    "VariationalEncoder",
+]

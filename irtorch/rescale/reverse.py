@@ -1,18 +1,21 @@
 import logging
+
 import torch
-from irtorch.rescale import Scale
+
+from irtorch.rescale.scale import Scale
 
 logger = logging.getLogger("irtorch")
+
 
 class Reverse(Scale):
     """
     Reverses the chosen theta scales using.
-    
+
     Parameters
     ----------
     reversed_latent_variables : list[bool]
         A list of booleans indicating which latent variables to reverse.
-    
+
     Examples
     --------
     >>> import irtorch
@@ -29,9 +32,10 @@ class Reverse(Scale):
     >>> model.add_scale_transformation(reverse)
     >>> model.plot.item_probabilities(1).show()
     """
+
     def __init__(self, reversed_latent_variables: list[bool]):
         super().__init__(invertible=True)
-        self._reverse = -torch.tensor(reversed_latent_variables, dtype=int).reshape(1, -1)
+        self._reverse = -torch.tensor(reversed_latent_variables, dtype=torch.int).reshape(1, -1)
         self._reverse[self._reverse == 0] = 1
 
     def transform(self, theta: torch.Tensor) -> torch.Tensor:
@@ -61,10 +65,7 @@ class Reverse(Scale):
         """
         return transformed_theta * self._reverse.to(transformed_theta.device)
 
-    def jacobian(
-        self,
-        theta: torch.Tensor
-    ) -> torch.Tensor:
+    def jacobian(self, theta: torch.Tensor) -> torch.Tensor:
         r"""
         Computes the gradients of scale scores for each :math:`j` with respect to the input theta scores.
 
@@ -78,4 +79,8 @@ class Reverse(Scale):
         torch.Tensor
             A torch tensor with the gradients for each theta score. Dimensions are (theta rows, latent variables, latent variables) where the last two are the jacobians.
         """
-        return torch.diag_embed(self._reverse.flatten().float().to(theta.device)).unsqueeze(0).expand(theta.shape[0], -1, -1)
+        return (
+            torch.diag_embed(self._reverse.flatten().float().to(theta.device))
+            .unsqueeze(0)
+            .expand(theta.shape[0], -1, -1)
+        )

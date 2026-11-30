@@ -1,7 +1,9 @@
 import pytest
 import torch
-from irtorch.models import BaseIRTModel
+
 from irtorch.estimation_algorithms import JML
+from irtorch.models import BaseIRTModel
+
 
 class DummyIRTModel(BaseIRTModel):
     def __init__(self, latent_variables=1):
@@ -13,6 +15,7 @@ class DummyIRTModel(BaseIRTModel):
     def log_likelihood(self, responses, model_out, missing_mask=None, loss_reduction="sum"):
         return torch.sum(model_out)
 
+
 @pytest.fixture
 def setup_jml():
     model = DummyIRTModel()
@@ -20,10 +23,12 @@ def setup_jml():
     jml = JML()
     return jml, model, train_data
 
+
 def test_fit(setup_jml):
     jml, model, train_data = setup_jml
     jml.fit(model, train_data, max_epochs=10, batch_size=10)
     assert len(jml.training_history["train_loss"]) > 0
+
 
 def test_fit_with_start_thetas(setup_jml):
     jml, model, train_data = setup_jml
@@ -31,11 +36,13 @@ def test_fit_with_start_thetas(setup_jml):
     jml.fit(model, train_data, start_thetas=start_thetas, max_epochs=10, batch_size=10)
     assert len(jml.training_history["train_loss"]) > 0
 
+
 def test_fit_invalid_start_thetas(setup_jml):
     jml, model, train_data = setup_jml
     start_thetas = torch.randn(50, 1)
     with pytest.raises(ValueError):
         jml.fit(model, train_data, start_thetas=start_thetas, max_epochs=10, batch_size=10)
+
 
 def test_fit_invalid_latent_variables(setup_jml):
     jml, model, train_data = setup_jml

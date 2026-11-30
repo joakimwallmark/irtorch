@@ -1,13 +1,16 @@
 import logging
 import math
+
 import torch
 from torch.distributions import Normal
-from irtorch.models import BaseIRTModel
+
 from irtorch.estimation_algorithms.ae import AE
 from irtorch.estimation_algorithms.encoders import VariationalEncoder
 from irtorch.irt_dataset import PytorchIRTDataset
+from irtorch.models import BaseIRTModel
 
 logger = logging.getLogger("irtorch")
+
 
 class VAE(AE):
     """
@@ -15,14 +18,21 @@ class VAE(AE):
     This method is effective when fitting high-dimensional IRT models with large datasets.
 
     """
-    def __init__(self):
+
+    def __init__(self) -> None:
         super().__init__()
+        self.encoder: VariationalEncoder | None = None
         self.iw_samples = 5
         self.annealing_iterations = 5
         self.anneal = True
         self.annealing_factor = 1.0
 
-    def fit(
+    def _require_encoder(self) -> VariationalEncoder:
+        if self.encoder is None:
+            raise RuntimeError("VAE must be fitted before using the encoder.")
+        return self.encoder
+
+    def fit(  # type: ignore[override]
         self,
         model: BaseIRTModel,
         train_data: torch.Tensor,
@@ -34,7 +44,7 @@ class VAE(AE):
         max_epochs: int = 10000,
         batch_size: int | None = None,
         batch_normalization_encoder: bool = False,
-        nonlinear_encoder = torch.nn.ELU(),
+        nonlinear_encoder: torch.nn.Module | None = None,
         hidden_layers_encoder: list[int] | None = None,
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
         anneal: bool = True,
@@ -54,7 +64,7 @@ class VAE(AE):
             Whether the model uses one-hot encoded data. (default is True)
         imputation_method : str, optional
             The method to use for imputing missing data for the encoder. For options see :func:`irtorch.utils.impute_missing`.
-            Only methods not relying on a fitted model can be used. 
+            Only methods not relying on a fitted model can be used.
             Note that missing values are removed from the loss calculation even after imputation.
             If you do not want this, do the imputation to your dataset before fitting. (default is None and only works for one-hot encoded inputs)
         learning_rate : float, optional
@@ -106,12 +116,14 @@ class VAE(AE):
 
         if batch_size is None:
             batch_size = train_data.shape[0]
-        if one_hot_encoded:
-            input_dim = sum(model.item_categories)
-        else:
-            input_dim = len(model.item_categories)
-        if hidden_layers_encoder is None:  # 1 layer with 2x number of categories as neurons is default
+        input_dim = sum(model.item_categories) if one_hot_encoded else len(model.item_categories)
+        if (
+            hidden_layers_encoder is None
+        ):  # 1 layer with 2x number of categories as neurons is default
             hidden_layers_encoder = [2 * sum(model.item_categories)]
+
+        if nonlinear_encoder is None:
+            nonlinear_encoder = torch.nn.ELU()
 
         self.encoder = VariationalEncoder(
             input_dim,
@@ -129,7 +141,7 @@ class VAE(AE):
             one_hot_encoded=self.one_hot_encoded,
             item_categories=model.item_categories,
             imputation_method=imputation_method,
-            mc_correct=model.mc_correct
+            mc_correct=model.mc_correct,
         )
         self.data_loader = torch.utils.data.DataLoader(
             train_data_irt,
@@ -139,7 +151,9 @@ class VAE(AE):
         )
 
         self.optimizer = torch.optim.Adam(
-            list(self.encoder.parameters()) + list(model.parameters()), lr=learning_rate, amsgrad=True
+            list(self.encoder.parameters()) + list(model.parameters()),
+            lr=learning_rate,
+            amsgrad=True,
         )
 
         # Reduce learning rate when loss stops decreasing ("min")
@@ -159,11 +173,17 @@ class VAE(AE):
 
         # store the latent theta scores of the training data
         # used for more efficient computation when using other methods
-        self.training_theta_scores = self.theta_scores(
-            train_data_irt.input_data.to("cpu")
-        ).clone().detach()
+        self.training_theta_scores = (
+            self.theta_scores(train_data_irt.input_data.to("cpu")).clone().detach()
+        )
 
-    def _train_batch(self, model: BaseIRTModel, input_batch: torch.Tensor, batch: torch.Tensor, missing_mask: torch.Tensor):
+    def _train_batch(
+        self,
+        model: BaseIRTModel,
+        input_batch: torch.Tensor,
+        batch: torch.Tensor,
+        missing_mask: torch.Tensor,
+    ):
         """
         Train the model on a batch of data.
 
@@ -183,7 +203,8 @@ class VAE(AE):
         torch.Tensor
             The loss after training on the batch.
         """
-        mean, logvar = self.encoder(input_batch)
+        encoder = self._require_encoder()
+        mean, logvar = encoder(input_batch)
         if torch.isnan(mean).all():
             return torch.tensor(torch.nan)
 
@@ -194,7 +215,9 @@ class VAE(AE):
 
         batch_logits = model(theta_samples)
 
-        batch_loss = self._loss_function(model, batch, missing_mask, batch_logits, theta_samples, mean, logvar)
+        batch_loss = self._loss_function(
+            model, batch, missing_mask, batch_logits, theta_samples, mean, logvar
+        )
         return batch_loss
 
     def reparameterize(self, mean, logvar):
@@ -274,7 +297,9 @@ class VAE(AE):
 
             iwae_bound = log_p_x_theta - self.annealing_factor * kl_div
             if self.iw_samples > 1:
-                iwae_bound = torch.logsumexp(iwae_bound, dim=0) - math.log(self.iw_samples)  # Importance weighting log (1/K Σ_{k=1}^{K} w_k)
+                iwae_bound = torch.logsumexp(iwae_bound, dim=0) - math.log(
+                    self.iw_samples
+                )  # Importance weighting log (1/K Σ_{k=1}^{K} w_k)
 
         # Estimate expectation
         return -iwae_bound.mean()
@@ -291,14 +316,15 @@ class VAE(AE):
         ----------
         data: torch.Tensor
             A 2D tensor with test data. Columns are items and rows are respondents.
-        
+
         Returns
         -------
         torch.Tensor
             A 2D tensor of latent scores. Rows are respondents and columns are latent variables.
         """
+        encoder = self._require_encoder()
         data = data.contiguous()
-        return self.encoder(data)[0]
+        return encoder(data)[0]
 
     @torch.no_grad()
     def sample_latent_variables(
@@ -321,7 +347,10 @@ class VAE(AE):
         torch.Tensor
             A 2D tensor of latent variables. Rows are samples and columns are latent variables.
         """
+        encoder = self._require_encoder()
         if input_data is None:
+            if self.train_data is None:
+                raise RuntimeError("VAE must be fitted or input_data must be provided.")
             input_data = self.train_data
         else:
             input_data = input_data.contiguous().to(next(model.parameters()).device)
@@ -331,7 +360,7 @@ class VAE(AE):
             one_hot_encoded=self.one_hot_encoded,
             item_categories=model.item_categories,
             imputation_method=self.imputation_method,
-            mc_correct=model.mc_correct
+            mc_correct=model.mc_correct,
         )
 
         # Sample test scores until we have sample_size
@@ -340,7 +369,7 @@ class VAE(AE):
         )
         samples = torch.index_select(input_data_irt.input_data, 0, indices)
         # run the sample through the encoder
-        mean, logvar = self.encoder(samples)
+        mean, logvar = encoder(samples)
         return self.reparameterize(mean, logvar)
 
     @torch.no_grad()
@@ -362,8 +391,9 @@ class VAE(AE):
         tuple[torch.Tensor, torch.Tensor, torch.Tensor]
             The lower bound, mean, and upper bound of the credible interval.
         """
+        encoder = self._require_encoder()
         input_data = input_data.contiguous()
-        mean, logvar = self.encoder(input_data)
+        mean, logvar = encoder(input_data)
         # Create a Gaussian distribution with the calculated mean and std
         dist = Normal(mean, torch.exp(0.5 * logvar))
 
@@ -372,12 +402,8 @@ class VAE(AE):
         upper_alpha = torch.full_like(mean, 1 - alpha / 2)
 
         # Calculate the lower and upper bounds of the credible interval
-        lower = dist.icdf(
-            lower_alpha.clone().detach()
-        )
-        upper = dist.icdf(
-            upper_alpha.clone().detach()
-        )
+        lower = dist.icdf(lower_alpha.clone().detach())
+        upper = dist.icdf(upper_alpha.clone().detach())
 
         return lower, mean, upper
 
@@ -396,6 +422,7 @@ class VAE(AE):
         tuple[torch.Tensor, torch.Tensor]
             The posterior mean and standard error of the latent variables.
         """
+        encoder = self._require_encoder()
         input_data = input_data.contiguous()
-        mean, logvar = self.encoder(input_data)
+        mean, logvar = encoder(input_data)
         return mean, torch.exp(0.5 * logvar)

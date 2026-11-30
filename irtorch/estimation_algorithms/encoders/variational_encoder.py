@@ -1,8 +1,11 @@
 import logging
+
 from torch import nn
-from irtorch.estimation_algorithms.encoders import BaseEncoder
+
+from irtorch.estimation_algorithms.encoders.base_encoder import BaseEncoder
 
 logger = logging.getLogger("irtorch")
+
 
 class VariationalEncoder(BaseEncoder):
     def __init__(
@@ -11,9 +14,11 @@ class VariationalEncoder(BaseEncoder):
         latent_variables: int,
         hidden_dim: list[int],
         batch_normalization: bool = False,
-        nonlinear=nn.ReLU(),
+        nonlinear: nn.Module | None = None,
     ):
         super().__init__(input_dim, latent_variables)
+        if nonlinear is None:
+            nonlinear = nn.ReLU()
         self.layers = nn.Sequential()
         # Input layer
         self.layers.add_module("linear0", nn.Linear(input_dim, hidden_dim[0]))
@@ -23,9 +28,7 @@ class VariationalEncoder(BaseEncoder):
 
         # Hidden layers
         for i in range(1, len(hidden_dim)):
-            self.layers.add_module(
-                f"linear{i}", nn.Linear(hidden_dim[i - 1], hidden_dim[i])
-            )
+            self.layers.add_module(f"linear{i}", nn.Linear(hidden_dim[i - 1], hidden_dim[i]))
             if batch_normalization:
                 self.layers.add_module("batchnorm0", nn.BatchNorm1d(hidden_dim[i]))
             self.layers.add_module(f"nonlinear{i}", nonlinear)
@@ -36,10 +39,10 @@ class VariationalEncoder(BaseEncoder):
         self.reset_parameters()
 
     def reset_parameters(self):
-        nn.init.normal_(self.mu_layer.weight, mean=0., std=0.001)
-        nn.init.normal_(self.mu_layer.bias, mean=0., std=0.001)
-        nn.init.normal_(self.sigma_layer.weight, mean=0., std=0.001)
-        nn.init.normal_(self.sigma_layer.bias, mean=1., std=0.001)
+        nn.init.normal_(self.mu_layer.weight, mean=0.0, std=0.001)
+        nn.init.normal_(self.mu_layer.bias, mean=0.0, std=0.001)
+        nn.init.normal_(self.sigma_layer.weight, mean=0.0, std=0.001)
+        nn.init.normal_(self.sigma_layer.bias, mean=1.0, std=0.001)
 
     def forward(self, x):
         encoded = self.layers(x)

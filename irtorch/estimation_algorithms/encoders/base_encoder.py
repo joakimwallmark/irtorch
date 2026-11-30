@@ -1,8 +1,10 @@
 import logging
 from abc import ABC, abstractmethod
+
 from torch import nn
 
 logger = logging.getLogger("irtorch")
+
 
 class BaseEncoder(ABC, nn.Module):
     """
@@ -17,7 +19,6 @@ class BaseEncoder(ABC, nn.Module):
         super().__init__()
         self.input_dim = input_dim
         self.latent_variables = latent_variables
-
 
     @abstractmethod
     def forward(self, x):

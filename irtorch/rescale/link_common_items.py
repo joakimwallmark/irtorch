@@ -1,23 +1,25 @@
 import logging
+
 import numpy as np
 import torch
-from torch import nn
 import torch.nn.functional as F
+from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
-from irtorch.rescale import Scale
-from irtorch.models import BaseIRTModel
-from irtorch.torch_modules import RationalQuadraticSpline
-from irtorch.torch_modules import SoftplusLinear
+
 from irtorch.activation_functions import BoundedELU
+from irtorch.models import BaseIRTModel
+from irtorch.rescale.scale import Scale
+from irtorch.torch_modules import RationalQuadraticSpline, SoftplusLinear
 
 logger = logging.getLogger("irtorch")
+
 
 class LinkCommonItems(Scale):
     r"""
     Link theta scales from two different IRT models to the same scale using common (anchor) items.
     Either rational quadratic splines :cite:p:`Durkan2019` or monotonic neural networks :cite:p:`Runje2023` can be used to link the scales.
     Currently only supports unidimensional models.
-    
+
     Parameters
     ----------
     model_from : BaseIRTModel
@@ -53,7 +55,7 @@ class LinkCommonItems(Scale):
     - :math:`P_Q \left(X_j=x| \theta_Q = g\left(\theta_P \right)\right)` is the probability for a score :math:`x` on item :math:`j` from the model fitted to population Q given :math:`\theta_Q = g\left(\theta_P \right)`.
     - :math:`f(\theta_P)` is the density of the latent trait distribution in population P.
     - The sums are over the common items and their possible responses.
-    
+
     Examples
     --------
     >>> import irtorch
@@ -76,14 +78,16 @@ class LinkCommonItems(Scale):
     >>> # Plot the transformation
     >>> model2.plot.scale_transformations(input_theta_range=(-5, 5)).show()
     """
-    def __init__(self,
+
+    def __init__(
+        self,
         model_from: BaseIRTModel,
         model_to: BaseIRTModel,
         model_from_common_item_indices: list[int],
         model_to_common_item_indices: list[int],
         method: str = "spline",
         inverted: bool = False,
-        **kwargs
+        **kwargs,
     ):
         if model_from.latent_variables != model_to.latent_variables:
             raise ValueError("The models must have the same number of latent variables.")
@@ -108,15 +112,16 @@ class LinkCommonItems(Scale):
         ]
         self._transformation_multiplier = torch.ones(1) * -1 if inverted else torch.ones(1)
 
+        self._transformation: RationalQuadraticSpline | SoftplusLinear
         if method == "spline":
             Scale.__init__(self, invertible=True)
             spline_params = {
-                'lower_input_bound': -5.5,
-                'upper_input_bound': 5.5,
-                'lower_output_bound': -5.5,
-                'upper_output_bound': 5.5,
-                'num_bins': 10,
-                'free_endpoints': True
+                "lower_input_bound": -5.5,
+                "upper_input_bound": 5.5,
+                "lower_output_bound": -5.5,
+                "upper_output_bound": 5.5,
+                "num_bins": 10,
+                "free_endpoints": True,
             }
             spline_params.update(kwargs)
             self._transformation = RationalQuadraticSpline(1, **spline_params)
@@ -139,7 +144,7 @@ class LinkCommonItems(Scale):
     ):
         """
         Fits the normalizing flow to the data. Typically used from within an IRT model instance. Use batch_size if the data is too large to fit in memory.
-        
+
         Parameters
         ----------
         theta_from : torch.Tensor
@@ -161,7 +166,9 @@ class LinkCommonItems(Scale):
         if batch_size is None:
             batch_size = theta_from.shape[0]
 
-        optimizer = torch.optim.Adam(self._transformation.parameters(), lr=learning_rate, amsgrad=True)
+        optimizer = torch.optim.Adam(
+            self._transformation.parameters(), lr=learning_rate, amsgrad=True
+        )
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
             optimizer, mode="min", factor=0.6, patience=1
         )
@@ -169,7 +176,9 @@ class LinkCommonItems(Scale):
         self._model_from.to(device)
         self._model_to.to(device)
         self._transformation_multiplier = self._transformation_multiplier.to(device)
-        loader = DataLoader(TensorDataset(theta_from.to(device)), batch_size=batch_size, shuffle=True)
+        loader = DataLoader(
+            TensorDataset(theta_from.to(device)), batch_size=batch_size, shuffle=True
+        )
 
         lr_update_count = 0
         total_iterations = 0
@@ -181,12 +190,14 @@ class LinkCommonItems(Scale):
                 linked_thetas = self.transform(batch[0])
                 loss = self._loss_function(batch[0], linked_thetas)
                 if torch.isnan(loss):
-                    logger.warning("Loss is NaN. Stopping training. Try increasing batch size or lowering the learning rate.")
+                    logger.warning(
+                        "Loss is NaN. Stopping training. Try increasing batch size or lowering the learning rate."
+                    )
                     break
 
                 loss.backward()
                 optimizer.step()
-                
+
                 total_iterations += 1
                 prev_losses.append(loss.item())
                 epoch_losses.append(loss.item())
@@ -200,14 +211,17 @@ class LinkCommonItems(Scale):
                     logger.info("Iteration %s: Mean loss: %s", total_iterations, mean_loss.item())
 
                 # Check if the learning rate has been updated
-                if learning_rate != optimizer.param_groups[0]['lr']:
-                    learning_rate = optimizer.param_groups[0]['lr']
+                if learning_rate != optimizer.param_groups[0]["lr"]:
+                    learning_rate = optimizer.param_groups[0]["lr"]
                     lr_update_count += 1
 
                 if lr_update_count >= learning_rate_updates_before_stopping:
-                    logger.info("Stopping training after %s learning rate updates.", learning_rate_updates_before_stopping)
+                    logger.info(
+                        "Stopping training after %s learning rate updates.",
+                        learning_rate_updates_before_stopping,
+                    )
                     break
-            
+
             if torch.isnan(loss):
                 break
             if lr_update_count >= learning_rate_updates_before_stopping:
@@ -232,7 +246,7 @@ class LinkCommonItems(Scale):
         """
         self._transformation.to(theta.device)
         self._transformation_multiplier = self._transformation_multiplier.to(theta.device)
-        
+
         if self._method == "neuralnet":
             transformed = self._split_activation(self._transformation(theta)).sum(dim=1).view(-1, 1)
         elif self._method == "spline":
@@ -256,18 +270,19 @@ class LinkCommonItems(Scale):
             A 2D tensor containing theta scores on the the original scale.
         """
         self._transformation.to(transformed_theta.device)
-        self._transformation_multiplier = self._transformation_multiplier.to(transformed_theta.device)
+        self._transformation_multiplier = self._transformation_multiplier.to(
+            transformed_theta.device
+        )
 
         if self._method == "spline":
             theta, _ = self._transformation(transformed_theta, inverse=True)
             return theta * self._transformation_multiplier
         else:
-            raise NotImplementedError("Inverse transformation is not yet implemented for monotonic neural networks.")
+            raise NotImplementedError(
+                "Inverse transformation is not yet implemented for monotonic neural networks."
+            )
 
-    def jacobian(
-        self,
-        theta: torch.Tensor
-    ) -> torch.Tensor:
+    def jacobian(self, theta: torch.Tensor) -> torch.Tensor:
         r"""
         Computes the Jacobian of scale scores for each :math:`j` with respect to the input theta scores.
 
@@ -291,10 +306,12 @@ class LinkCommonItems(Scale):
         else:
             transformed_thetas, _ = self._transformation(theta_scores, inverse=False)
         transformed_thetas = transformed_thetas * self._transformation_multiplier
-        transformed_thetas.sum().backward()
-        jacobians = torch.diag_embed(theta_scores.grad) # Since each transformation is only dependent on one theta score
+        (grad,) = torch.autograd.grad(transformed_thetas.sum(), theta_scores)
+        jacobians = torch.diag_embed(
+            grad
+        )  # Since each transformation is only dependent on one theta score
         return jacobians
-    
+
     def _split_activation(self, x: torch.Tensor) -> torch.Tensor:
         """
         Runs various activation functions on every third item in the input tensor.
@@ -314,11 +331,15 @@ class LinkCommonItems(Scale):
         x3 = BoundedELU.apply(x[:, 2::3], 1.0)
         y = torch.stack((x1, x2, x3), dim=2).view(x.shape)
         return y
-    
+
     def _loss_function(self, latent_variables, linked_latent_variables) -> torch.Tensor:
         kl_loss = nn.KLDivLoss(reduction="batchmean")
-        target_probs = self._model_from.item_probabilities(latent_variables)[:, self._model_from_common_item_indices]
-        linked_probs = self._model_to.item_probabilities(linked_latent_variables)[:, self._model_to_common_item_indices]
+        target_probs = self._model_from.item_probabilities(latent_variables)[
+            :, self._model_from_common_item_indices
+        ]
+        linked_probs = self._model_to.item_probabilities(linked_latent_variables)[
+            :, self._model_to_common_item_indices
+        ]
         target_probs = target_probs.view(-1, target_probs.shape[2])
         linked_probs = linked_probs.view(-1, linked_probs.shape[2])
         # linked_probs need log scale for KL div

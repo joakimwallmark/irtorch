@@ -1,8 +1,11 @@
 import random
+
+import numpy as np
 import pytest
 import torch
-import numpy as np
+
 from irtorch.irt_dataset import PytorchIRTDataset
+
 
 @pytest.fixture(
     scope="module",
@@ -12,28 +15,34 @@ from irtorch.irt_dataset import PytorchIRTDataset
 def device(request):
     return request.param
 
+
 @pytest.fixture(scope="session")
 def item_categories():
     return [2, 3, 3, 4, 4]
 
+
 @pytest.fixture(scope="session")
 def item_categories_small():
     return [2, 3]
+
 
 @pytest.fixture(scope="session")
 def test_data():
     test_data = torch.load("tests/datasets/test_data.pt", weights_only=False)
     return test_data[0:120, 8:13]
 
+
 @pytest.fixture(scope="module", params=[1, 2, 3], ids=["dim1", "dim2", "dim3"])
 def latent_variables(request):
     return request.param
+
 
 @pytest.fixture(scope="module")
 def theta_scores(latent_variables):
     repeated_tensor = torch.randn(4, latent_variables)
 
     return repeated_tensor
+
 
 @pytest.fixture(scope="module")
 def data_loaders(test_data):
@@ -56,6 +65,7 @@ def data_loaders(test_data):
     )
 
     return data_loader
+
 
 @pytest.fixture(scope="module")
 def data_loaders_small(test_data):

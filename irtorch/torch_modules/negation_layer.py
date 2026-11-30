@@ -1,8 +1,14 @@
 import torch
 from torch import nn
 
+
 class NegationLayer(nn.Module):
-    def __init__(self, item_theta_relationships: torch.Tensor, inputs_per_item: int, zero_outputs: torch.Tensor):
+    def __init__(
+        self,
+        item_theta_relationships: torch.Tensor,
+        inputs_per_item: int,
+        zero_outputs: torch.Tensor,
+    ):
         """
         Parameters
         ----------
@@ -18,15 +24,18 @@ class NegationLayer(nn.Module):
         self.inputs_per_item = inputs_per_item
         self.item_theta_relationships = item_theta_relationships
         self.zero_outputs = zero_outputs
-        self.zero_weights = (1-item_theta_relationships).repeat_interleave(inputs_per_item).bool()
-        self.register_buffer("weight", torch.zeros(item_theta_relationships.numel() * inputs_per_item))
+        self.zero_weights = (1 - item_theta_relationships).repeat_interleave(inputs_per_item).bool()
+        self.weight: torch.Tensor
+        self.register_buffer(
+            "weight", torch.zeros(item_theta_relationships.numel() * inputs_per_item)
+        )
         # One weight for each item related to the latent variable
-        self.weight_param = nn.Parameter(torch.Tensor(sum(item_theta_relationships).item()))
+        self.weight_param = nn.Parameter(torch.empty(int(item_theta_relationships.sum().item())))
         self.reset_parameters()
 
     def reset_parameters(self):
         # nn.init.zeros_(self.weight_param)
-        nn.init.constant_(self.weight_param, .01)
+        nn.init.constant_(self.weight_param, 0.01)
 
     def forward(self, x: torch.Tensor):
         # break the gradients for weights for non-used categories

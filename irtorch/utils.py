@@ -1,35 +1,48 @@
-import logging
-import time
-import random
 import copy
+import logging
+import random
+import time
 from itertools import product
+
+import numpy as np
+import pandas as pd
 import torch
 import torch.multiprocessing as mp
-import pandas as pd
-import numpy as np
-from irtorch.models import BaseIRTModel
-from irtorch._internal_utils import impute_missing_internal, get_missing_mask
 
-__all__ = ["cross_validation", "gauss_hermite", "get_item_categories", "impute_missing", "fit_multiple_models_cpu", "split_data", "set_seed", "imv"]
+from irtorch._internal_utils import get_missing_mask, impute_missing_internal
+from irtorch.models import BaseIRTModel
+
+__all__ = [
+    "cross_validation",
+    "fit_multiple_models_cpu",
+    "gauss_hermite",
+    "get_item_categories",
+    "impute_missing",
+    "imv",
+    "set_seed",
+    "split_data",
+]
 
 logger = logging.getLogger("irtorch")
 
-def _prepare_cross_validation_data(data: torch.Tensor, folds: int) -> list[torch.Tensor]:
+
+def _prepare_cross_validation_data(data: torch.Tensor, folds: int) -> tuple[torch.Tensor, ...]:
     """Prepare data for cross-validation by shuffling and splitting into folds."""
     shuffled_data = data[torch.randperm(data.shape[0])]
     return torch.chunk(shuffled_data, folds, dim=0)
+
 
 def _create_param_grid(params_grid: dict, kwargs: dict) -> list[dict]:
     """Create list of parameter combinations from grid."""
     param_combinations = list(product(*params_grid.values()))
     param_names = list(params_grid.keys())
     param_dicts = [
-        {name: value for name, value in zip(param_names, combination)}
-        for combination in param_combinations
+        dict(zip(param_names, combination, strict=True)) for combination in param_combinations
     ]
     for param_dict in param_dicts:
         param_dict.update(kwargs)
     return param_dicts
+
 
 def cross_validation(
     model: BaseIRTModel,
@@ -38,9 +51,9 @@ def cross_validation(
     params_grid: dict,
     theta_estimation: str = "ML",
     device: str = "cuda" if torch.cuda.is_available() else "cpu",
-    cores_to_use: int = None,
+    cores_to_use: int | None = None,
     multiprocessing: bool = True,
-    **kwargs
+    **kwargs,
 ) -> pd.DataFrame:
     r"""
     Perform cross-validation on the given model and data. Uses log-likelihood for model evaluation. Note that for running on the CPU on windows, `if __name__ == '__main__':` needs to be added to the main script before calling this function, see examples.
@@ -105,10 +118,10 @@ def cross_validation(
 
     data_folds = _prepare_cross_validation_data(data, folds)
     param_dicts = _create_param_grid(params_grid, kwargs)
-    
+
     logger.info("Performing cross-validation with %d parameter combinations", len(param_dicts))
     start_time = time.perf_counter()
-    
+
     results = (
         _run_multiprocessing(model, data_folds, param_dicts, theta_estimation, device, cores_to_use)
         if device == "cpu" and multiprocessing
@@ -117,54 +130,53 @@ def cross_validation(
 
     elapsed = time.perf_counter() - start_time
     logger.info("Cross-validation completed in %.2f seconds", elapsed)
-    
+
     results_df = pd.DataFrame(results)
     results_df.drop(list(kwargs.keys()), axis=1, inplace=True)
     return results_df
 
+
 def _run_multiprocessing(model, data_folds, param_dicts, theta_estimation, device, cores_to_use):
     if cores_to_use is None:
         cores_to_use = min(mp.cpu_count(), len(param_dicts))
-    
+
     try:
         logger.info(f"Attempting to initialize multiprocessing with {cores_to_use} cores")
-        mp.set_start_method('spawn', force=True)
-        
+        mp.set_start_method("spawn", force=True)
+
         jobs = []
         for params in param_dicts:
             jobs.append((copy.deepcopy(model), data_folds, params, theta_estimation, device))
-        
+
         original_threads = torch.get_num_threads()
         try:
             threads_per_worker = max(1, original_threads // cores_to_use)
             torch.set_num_threads(threads_per_worker)
-            
+
             with mp.Pool(cores_to_use) as pool:
                 results = pool.starmap(_cv_param_combination, jobs)
-            
+
             logger.info("Multiprocessing completed successfully")
-            
+
         finally:
             torch.set_num_threads(original_threads)
-            
+
     except Exception as e:
-        logger.warning(f"Multiprocessing initialization failed with error: {str(e)}. Falling back to sequential processing.")
+        logger.warning(
+            f"Multiprocessing initialization failed with error: {e!s}. Falling back to sequential processing."
+        )
         return _run_sequential(model, data_folds, param_dicts, theta_estimation, device)
 
     return results
 
+
 def _run_sequential(model, data_folds, param_dicts, theta_estimation, device):
     logger.info("Using sequential processing")
     return [
-        _cv_param_combination(
-            copy.deepcopy(model), 
-            data_folds, 
-            params, 
-            theta_estimation, 
-            device
-        )
+        _cv_param_combination(copy.deepcopy(model), data_folds, params, theta_estimation, device)
         for params in param_dicts
     ]
+
 
 def _cv_param_combination(model, data_folds, params, theta_estimation, device):
     """Worker function for cross-validation parameter combinations."""
@@ -173,46 +185,53 @@ def _cv_param_combination(model, data_folds, params, theta_estimation, device):
         for i, validation_fold in enumerate(data_folds):
             train_folds = [x for j, x in enumerate(data_folds) if j != i]
             train_data = torch.cat(train_folds, dim=0)
-            
+
             # Create a fresh copy of the params for each fold
             fold_params = params.copy()
-            
+
             # Handle algorithm separately to avoid it being included in averaging
             algorithm = None
             if "algorithm" in fold_params:
                 algorithm = copy.deepcopy(fold_params.pop("algorithm"))
-            
-            result = _cv_fold(model, train_data, validation_fold, fold_params, theta_estimation, device, algorithm)
-            
+
+            result = _cv_fold(
+                model, train_data, validation_fold, fold_params, theta_estimation, device, algorithm
+            )
+
             # Add algorithm back to result if it was present
             if algorithm is not None:
                 result["algorithm"] = algorithm
-                
+
             results.append(result)
-        
+
         # Average results across folds, excluding non-numeric values
         avg_result = {}
-        for k in results[0].keys():
+        for k in results[0]:
             if k == "algorithm":
                 avg_result[k] = results[0][k]  # Just take the first one
             else:
                 avg_result[k] = sum(d[k] for d in results) / len(results)
-        
+
         return avg_result
     except Exception as e:
-        logger.error(f"Error in _cv_param_combination: {str(e)}")
+        logger.error(f"Error in _cv_param_combination: {e!s}")
         raise
 
-def _cv_fold(irt_model, train_data, validation_data, params, theta_estimation, device, algorithm=None):
+
+def _cv_fold(
+    irt_model, train_data, validation_data, params, theta_estimation, device, algorithm=None
+):
     """Worker function for a single cross-validation fold."""
     try:
         # Fit model using provided parameters
         irt_model.fit(train_data, device=device, algorithm=algorithm, **params)
-        log_likelihood = irt_model.evaluate.log_likelihood(validation_data, theta_estimation=theta_estimation, reduction="sum").item()
+        log_likelihood = irt_model.evaluate.log_likelihood(
+            validation_data, theta_estimation=theta_estimation, reduction="sum"
+        ).item()
 
         return {**params, "log_likelihood": log_likelihood}
     except Exception as e:
-        logger.error(f"Error in _cv_fold: {str(e)}")
+        logger.error(f"Error in _cv_fold: {e!s}")
         raise
 
 
@@ -264,11 +283,11 @@ def gauss_hermite(n, mean, covariance):
     >>> print(f"Mean: {mean}")
     >>> print(f"Variance: {variance}")
     """
-    mvn_dim = len(mean) #dimesions of the multivariate normal distribution
-    x, w = np.polynomial.hermite.hermgauss(n)
-    x = torch.tensor(x, dtype=torch.float64)
-    w = torch.tensor(w, dtype=torch.float64)
-    const = torch.pi**(-0.5 * mvn_dim)
+    mvn_dim = len(mean)  # dimesions of the multivariate normal distribution
+    x_np, w_np = np.polynomial.hermite.hermgauss(n)
+    x = torch.tensor(x_np, dtype=torch.float64)
+    w = torch.tensor(w_np, dtype=torch.float64)
+    const = torch.pi ** (-0.5 * mvn_dim)
     xn = torch.cartesian_prod(*([x] * mvn_dim)).reshape(-1, mvn_dim)
     wn = torch.cartesian_prod(*([w] * mvn_dim)).reshape(-1, mvn_dim).prod(dim=1)
     chol_decomp = torch.linalg.cholesky(covariance).to(torch.float64)
@@ -276,6 +295,7 @@ def gauss_hermite(n, mean, covariance):
     # See change of variables in the docstring
     yn = 2.0**0.5 * (chol_decomp @ xn.T).T + mean[None, :]
     return yn, wn * const
+
 
 def get_item_categories(data: torch.Tensor):
     """
@@ -295,13 +315,14 @@ def get_item_categories(data: torch.Tensor):
     """
     return [int(data[~data.isnan().any(dim=1)][:, col].max()) + 1 for col in range(data.shape[1])]
 
+
 @torch.no_grad()
 def impute_missing(
     data: torch.Tensor,
     method: str = "zero",
-    model: BaseIRTModel = None,
-    mc_correct: list[int] = None,
-    item_categories: list[int] = None
+    model: BaseIRTModel | None = None,
+    mc_correct: list[int] | None = None,
+    item_categories: list[int] | None = None,
 ) -> torch.Tensor:
     """
     Impute missing values.
@@ -328,41 +349,43 @@ def impute_missing(
         if model is None:
             raise ValueError("The model must be provided when using prior mean imputation")
         if model.mc_correct is not None:
-            raise ValueError("The model provided must be a non-multiple choice item model when using prior mean imputation")
+            raise ValueError(
+                "The model provided must be a non-multiple choice item model when using prior mean imputation"
+            )
         prior_scores = model.expected_scores(
             torch.zeros(1, model.latent_variables, device=next(model.parameters()).device),
-            return_item_scores=True
+            return_item_scores=True,
         ).round()
         return torch.where(get_missing_mask(data), prior_scores.to(data.device), data)
 
     if model is not None and method == "random incorrect":
         if model.mc_correct is None:
-            raise ValueError("The model provided must be a multiple choice item model when using random_incorrect imputation")
+            raise ValueError(
+                "The model provided must be a multiple choice item model when using random_incorrect imputation"
+            )
         item_categories = model.item_categories
         mc_correct = model.mc_correct
 
     return impute_missing_internal(
-        data=data,
-        method=method,
-        mc_correct=mc_correct,
-        item_categories=item_categories
+        data=data, method=method, mc_correct=mc_correct, item_categories=item_categories
     )
+
 
 @torch.no_grad()
 def imv(
     model1: BaseIRTModel,
     model2: BaseIRTModel,
     data: torch.Tensor,
-    model1_theta: torch.Tensor = None,
-    model2_theta: torch.Tensor = None,
-    max_iterations = 100,
-    **kwargs
+    model1_theta: torch.Tensor | None = None,
+    model2_theta: torch.Tensor | None = None,
+    max_iterations=100,
+    **kwargs,
 ):
     r"""
     Quantifies the improvement in model predictions from model 2 over model 1 by computing the InterModel Vigorish (IMV) metric by :cite:t:`Domingue2024`.
     The IMV is the expected gain if one were to place fair bets on model 1 making correct predictions on the observed data,
     but the actual predictions are made by model 2.
-    
+
     Parameters
     ----------
     model1 : BaseIRTModel
@@ -406,13 +429,18 @@ def imv(
     >>> print(f"IMV 1-3: {imv13:.4f}")
     """
     # Same as the log of the geometric mean of the likelihoods
-    log_geometric_mean1 = model1.evaluate.log_likelihood(data, model1_theta, reduction="mean", **kwargs)
-    log_geometric_mean2 = model2.evaluate.log_likelihood(data, model2_theta, reduction="mean", **kwargs)
+    log_geometric_mean1 = model1.evaluate.log_likelihood(
+        data, model1_theta, reduction="mean", **kwargs
+    )
+    log_geometric_mean2 = model2.evaluate.log_likelihood(
+        data, model2_theta, reduction="mean", **kwargs
+    )
     # Probability of the entropy that leads to the geometric mean
     log_geometric_means = torch.stack((log_geometric_mean1, log_geometric_mean2))
     w = _imv_newton_raphson(log_geometric_means, max_iter=max_iterations)
-    imv = (w[1]-w[0])/w[0]
+    imv = (w[1] - w[0]) / w[0]
     return imv
+
 
 def _imv_newton_raphson(negative_entropy, max_iter=100, tol=1e-6):
     negative_entropy = negative_entropy.clone().detach()
@@ -420,10 +448,10 @@ def _imv_newton_raphson(negative_entropy, max_iter=100, tol=1e-6):
     for _ in range(max_iter):
         fx = w * torch.log(w) + (1 - w) * torch.log(1 - w) - negative_entropy
         fpx = torch.log(w) - torch.log(1 - w)
-        
+
         # Avoid division by zero
         fpx = torch.where(fpx == 0, torch.tensor(1e-6), fpx)
-        
+
         delta_x = -fx / fpx
         w = w + delta_x
         w = torch.clamp(w, 0.5 + 1e-6, 1 - 1e-6)
@@ -433,10 +461,7 @@ def _imv_newton_raphson(negative_entropy, max_iter=100, tol=1e-6):
 
 
 def fit_multiple_models_cpu(
-    models: list[BaseIRTModel],
-    train_data: torch.Tensor,
-    cores_to_use: int = None,
-    **kwargs
+    models: list[BaseIRTModel], train_data: torch.Tensor, cores_to_use: int | None = None, **kwargs
 ) -> list[BaseIRTModel]:
     """
     Train multiple models on the same data using multiprocessing.
@@ -478,11 +503,14 @@ def fit_multiple_models_cpu(
         # Ensure each subprocess uses a single thread for PyTorch.
         torch.set_num_threads(1)
         with mp.Pool(cores_to_use) as pool:
-            trained_models = pool.starmap(_fit_model, [(model, train_data, kwargs) for model in models])
+            trained_models = pool.starmap(
+                _fit_model, [(model, train_data, kwargs) for model in models]
+            )
     finally:
         torch.set_num_threads(original_threads)
 
     return trained_models
+
 
 def _fit_model(model: BaseIRTModel, train_data: torch.Tensor, kwargs):
     """
@@ -490,6 +518,7 @@ def _fit_model(model: BaseIRTModel, train_data: torch.Tensor, kwargs):
     """
     model.fit(train_data, device="cpu", **kwargs)
     return model
+
 
 def split_data(data, train_ratio=0.8, shuffle=True):
     """
@@ -530,6 +559,7 @@ def split_data(data, train_ratio=0.8, shuffle=True):
     test_data = data_shuffled[train_size:]
 
     return train_data, test_data
+
 
 def set_seed(seed: int):
     """

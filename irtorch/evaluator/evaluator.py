@@ -1,17 +1,29 @@
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pandas as pd
 import torch
 
-from irtorch._internal_utils import get_missing_mask
-from irtorch.evaluator import _density, _fit_statistics, _local_dependence
+from irtorch._internal_utils import (
+    conditional_score_distribution,
+    correlation_matrix,
+    entropy,
+    get_missing_mask,
+    joint_entropy_matrix,
+    sum_incorrect_probabilities,
+)
+from irtorch.estimation_algorithms import VAE
+from irtorch.evaluator import _density
+from irtorch.quantile_mv_normal import QuantileMVNormal
+from irtorch.torch_modules.gaussian_mixture_model import GaussianMixtureModel
 
 if TYPE_CHECKING:
     from irtorch.models.base_irt_model import BaseIRTModel
-    from irtorch.quantile_mv_normal import QuantileMVNormal
-    from irtorch.torch_modules.gaussian_mixture_model import GaussianMixtureModel
+
+logger = logging.getLogger("irtorch")
 
 
 class Evaluator:
@@ -85,12 +97,15 @@ class Evaluator:
         -------
         None
         """
-        _density.approximate_latent_density(
-            self,
-            theta_scores=theta_scores,
-            approximation=approximation,
-            cv_n_components=cv_n_components,
-        )
+        if approximation == "gmm":
+            cv_n_components = [2, 3, 4, 5, 10] if cv_n_components is None else cv_n_components
+            self.latent_density = self._cv_gaussian_mixture_model(theta_scores, cv_n_components)
+        elif approximation == "qmvn":
+            qmvn = QuantileMVNormal()
+            qmvn.fit(theta_scores)
+            self.latent_density = qmvn
+        else:
+            raise ValueError("Invalid approximation method. Choose either 'qmvn' or 'gmm'.")
 
     def _cv_gaussian_mixture_model(
         self, data: torch.Tensor, cv_n_components: list[int]
@@ -128,9 +143,25 @@ class Evaluator:
         torch.Tensor
             The residuals.
         """
-        return _fit_statistics.residuals(
-            self, data=data, theta=theta, average_over=average_over, **kwargs
-        )
+        data, theta, missing_mask = self._evaluate_data_theta_input(data, theta, **kwargs)
+
+        if self.model.mc_correct is not None:
+            probabilities = self.model.item_probabilities(theta)
+            safe_data = data.masked_fill(missing_mask, 0).long().unsqueeze(-1)
+            model_probs = probabilities.gather(2, safe_data).squeeze(-1)
+            res = 1 - model_probs
+        else:
+            res = data - self.model.expected_scores(theta, return_item_scores=True)
+
+        res[missing_mask] = float("nan")
+        if average_over == "items":
+            return res.nanmean(dim=1)
+        if average_over == "respondents":
+            return res.nanmean(dim=0)
+        if average_over == "everything":
+            return res.nanmean(dim=None)
+
+        return res
 
     @torch.no_grad()
     def group_fit_residuals(
@@ -176,17 +207,38 @@ class Evaluator:
         tuple[torch.Tensor, torch.Tensor]
             A tuple with torch tensors. The first one holds the residuals for each group and has dimensions (groups, items, item categories). The second one is a 1D tensor and holds the mid points of the groups.
         """
-        return _fit_statistics.group_fit_residuals(
-            self,
-            data=data,
-            theta=theta,
-            latent_variable=latent_variable,
-            standardize=standardize,
-            groups=groups,
-            theta_estimation=theta_estimation,
-            rescale=rescale,
-            **kwargs,
+        grouped_data_probabilities, grouped_model_probabilities, group_mid_points = (
+            self.latent_group_probabilities(
+                data=data,
+                theta=theta,
+                rescale=rescale,
+                latent_variable=latent_variable,
+                groups=groups,
+                theta_estimation=theta_estimation,
+                **kwargs,
+            )
         )
+
+        raw_residuals = grouped_data_probabilities - grouped_model_probabilities
+        if standardize:
+            resolved_data = self._require_train_data() if data is None else data
+            data_chunks = torch.chunk(resolved_data, groups)
+            group_n = torch.tensor([group.shape[0] for group in data_chunks])
+
+            std_residuals = (
+                raw_residuals
+                / (
+                    grouped_model_probabilities
+                    * (1 - grouped_model_probabilities)
+                    / group_n.reshape(-1, 1, 1)
+                ).sqrt()
+            )
+            return std_residuals, group_mid_points
+
+        for item, categories in enumerate(self.model.item_categories):
+            raw_residuals[:, item, categories:] = float("nan")
+
+        return raw_residuals, group_mid_points
 
     @torch.no_grad()
     def accuracy(
@@ -216,7 +268,20 @@ class Evaluator:
         torch.Tensor
             The accuracy.
         """
-        return _fit_statistics.accuracy(self, data=data, theta=theta, level=level, **kwargs)
+        data, theta, missing_mask = self._evaluate_data_theta_input(data, theta, **kwargs)
+
+        probabilities = self.model.item_probabilities(theta)
+        acc = (torch.argmax(probabilities, dim=2) == data).float()
+        acc[missing_mask] = float("nan")
+
+        if level == "item":
+            dim: int | None = 0
+        elif level == "respondent":
+            dim = 1
+        else:
+            dim = None
+
+        return acc.nanmean(dim=dim)
 
     @torch.no_grad()
     def predictions(
@@ -256,7 +321,51 @@ class Evaluator:
         pd.DataFrame
             A pandas dataframe with the precision, recall and F1 score (and their weighted variants) for each item. Each row corresponds to one item.
         """
-        return _fit_statistics.predictions(self, data=data, theta=theta, **kwargs)
+        data, theta, missing_mask = self._evaluate_data_theta_input(data, theta, **kwargs)
+
+        probabilities = self.model.item_probabilities(theta)
+        preds = torch.argmax(probabilities, dim=2)
+
+        precision = torch.zeros(self.model.items)
+        recall = torch.zeros(self.model.items)
+        f1 = torch.zeros(self.model.items)
+        w_precision = torch.zeros(self.model.items)
+        w_recall = torch.zeros(self.model.items)
+        w_f1 = torch.zeros(self.model.items)
+        for item in range(self.model.items):
+            item_categories = self.model.item_categories[item]
+            for resp in range(item_categories):
+                category_pred = preds[~missing_mask[:, item], item] == resp
+                category_obs = data[~missing_mask[:, item], item] == resp
+                weight = category_obs.sum() / category_obs.numel()
+                tp = (category_obs & category_pred).sum()
+                fp = (~category_obs & category_pred).sum()
+                fn = (category_obs & ~category_pred).sum()
+                inner_precision = 0 if tp == 0 else tp / (tp + fp)
+                inner_recall = 0 if tp == 0 else tp / (tp + fn)
+                inner_f1 = (
+                    0
+                    if inner_precision * inner_recall == 0
+                    else 2 * inner_precision * inner_recall / (inner_precision + inner_recall)
+                )
+
+                precision[item] += inner_precision / item_categories
+                recall[item] += inner_recall / item_categories
+                f1[item] += inner_f1 / item_categories
+                w_precision[item] += inner_precision * weight
+                w_recall[item] += inner_recall * weight
+                w_f1[item] += inner_f1 * weight
+
+        return pd.DataFrame(
+            {
+                "precision": precision,
+                "recall": recall,
+                "f1": f1,
+                "w_precision": w_precision,
+                "w_recall": w_recall,
+                "w_f1": w_f1,
+            }
+        )
 
     @torch.no_grad()
     def infit_outfit(
@@ -309,7 +418,40 @@ class Evaluator:
         - :math:`W_{ij}` is the weight on the :math:`j`-th item from the :math:`j`-th respondent. This is the variance of the item score :math:`W_{ij}=\\sum^{M_j}_{m=0}(m-E_{ij})^2P_{ijk}` where :math:`M_j` is the maximum item score and :math:`P_{ijk}` is the model probability of a score :math:`k` on the :math:`j`-th item from the :math:`i`-th respondent.
 
         """
-        return _fit_statistics.infit_outfit(self, data=data, theta=theta, level=level, **kwargs)
+        if level not in ["item", "respondent"]:
+            raise ValueError("Invalid level. Choose either 'item' or 'respondent'.")
+
+        data, theta, missing_mask = self._evaluate_data_theta_input(data, theta, **kwargs)
+
+        observed_scores = data
+        if self.model.mc_correct is not None:
+            expected_scores = self.model.expected_scores(theta, return_item_scores=True)
+            variance = expected_scores * (1 - expected_scores)
+            observed_scores = (
+                data == torch.tensor(self.model.mc_correct, device=data.device)
+            ).int()
+        else:
+            probabilities = self.model.item_probabilities(theta)
+            possible_scores = torch.arange(probabilities.shape[2], device=probabilities.device)
+            expected_scores = (probabilities * possible_scores).sum(dim=2)
+            variance = ((possible_scores - expected_scores.unsqueeze(2)) ** 2 * probabilities).sum(
+                dim=2
+            )
+
+        mse = (observed_scores - expected_scores) ** 2
+        mse[missing_mask] = torch.nan
+        variance[missing_mask] = torch.nan
+        wmse = mse / variance
+        wmse[mse == 0] = 0
+
+        if level == "item":
+            infit = mse.nansum(dim=0) / variance.nansum(dim=0)
+            outfit = wmse.nanmean(dim=0)
+        else:
+            infit = mse.nansum(dim=1) / variance.nansum(dim=1)
+            outfit = wmse.nanmean(dim=1)
+
+        return infit, outfit
 
     @torch.no_grad()
     def log_likelihood(
@@ -344,9 +486,26 @@ class Evaluator:
         torch.Tensor
             The log-likelihood for the provided data.
         """
-        return _fit_statistics.log_likelihood(
-            self, data=data, theta=theta, reduction=reduction, level=level, **kwargs
+        data, theta, missing_mask = self._evaluate_data_theta_input(data, theta, **kwargs)
+
+        dim: int | None = None
+        if reduction != "none":
+            if level == "item":
+                dim = 0
+            elif level == "respondent":
+                dim = 1
+
+        likelihoods = self.model.log_likelihood(
+            data, self.model(theta), missing_mask, loss_reduction="none"
         )
+        likelihoods[likelihoods == -torch.inf] = -30.0
+        likelihoods = likelihoods.view(theta.shape[0], -1)
+        if reduction == "mean":
+            return likelihoods.nanmean(dim=dim)
+        if reduction == "sum":
+            return likelihoods.nansum(dim=dim)
+
+        return likelihoods
 
     @torch.no_grad()
     def group_fit_log_likelihood(
@@ -382,14 +541,29 @@ class Evaluator:
         torch.Tensor
             The average log-likelihood for each group.
         """
-        return _fit_statistics.group_fit_log_likelihood(
-            self,
-            data=data,
-            theta=theta,
-            groups=groups,
-            latent_variable=latent_variable,
-            **kwargs,
+        data, theta, missing_mask = self._evaluate_data_theta_input(data, theta, **kwargs)
+
+        indices = torch.sort(theta[:, latent_variable - 1], dim=0)[1]
+        theta = theta[indices]
+        data = data[indices]
+        missing_mask = missing_mask[indices]
+        likelihoods = self.model.log_likelihood(
+            data, self.model(theta), missing_mask, loss_reduction="none"
         )
+        respondent_likelihoods = likelihoods.view(theta.shape[0], -1).sum(dim=1)
+        group_mean_likelihoods = torch.zeros(groups)
+        start_index = 0
+        for group in range(groups):
+            group_size = respondent_likelihoods.shape[0] // groups
+            remainder = len(respondent_likelihoods) % groups
+            if group < remainder:
+                group_size += 1
+            group_mean_likelihoods[group] = respondent_likelihoods[
+                start_index : start_index + group_size
+            ].mean()
+            start_index += group_size
+
+        return group_mean_likelihoods
 
     def latent_group_probabilities(
         self,
@@ -430,15 +604,34 @@ class Evaluator:
 
             The third tensor contains the average latent variable values within each group along the specified latent_variable.
         """
-        return _fit_statistics.latent_group_probabilities(
-            self,
-            data=data,
-            theta=theta,
-            latent_variable=latent_variable,
-            groups=groups,
-            theta_estimation=theta_estimation,
-            rescale=rescale,
+        data, theta, _ = self._evaluate_data_theta_input(
+            data=data, theta=theta, theta_estimation=theta_estimation
         )
+
+        if rescale and self.model.scale:
+            transformed_scores = self.model.transform_theta(theta)
+            _, indices = torch.sort(transformed_scores[:, latent_variable - 1], dim=0)
+            transformed_scores = transformed_scores[indices]
+            theta = theta[indices]
+
+            grouped_transformed = torch.chunk(transformed_scores, groups)
+            grouped_theta = torch.chunk(theta, groups)
+            group_mid_points = torch.tensor(
+                [group[:, latent_variable - 1].mean() for group in grouped_transformed]
+            )
+        else:
+            _, indices = torch.sort(theta[:, latent_variable - 1], dim=0)
+            theta = theta[indices]
+            grouped_theta = torch.chunk(theta, groups)
+            group_mid_points = torch.tensor(
+                [group[:, latent_variable - 1].median() for group in grouped_theta]
+            )
+
+        data = data[indices]
+        grouped_data = torch.chunk(data, groups)
+        grouped_data_probabilities = self._grouped_data_probabilities(grouped_data)
+        grouped_model_probabilities = self._grouped_theta_probabilities(grouped_theta)
+        return grouped_data_probabilities, grouped_model_probabilities, group_mid_points
 
     @torch.no_grad()
     def mutual_information_difference(
@@ -484,15 +677,79 @@ class Evaluator:
         >>> model.fit(train_data=data, algorithm=MML())
         >>> mid, amid, p_value = model.evaluate.mutual_information_difference(data, sample_hypothesis_test=True, samples=300)
         """
-        return _local_dependence.mutual_information_difference(
-            self,
-            data=data,
-            theta=theta,
-            sample_hypothesis_test=sample_hypothesis_test,
-            samples=samples,
-            log_base=log_base,
-            **kwargs,
+        data = self._require_train_data() if data is None else data.contiguous()
+        if theta is None:
+            scores = self.model.latent_scores(data=data, rescale=False, **kwargs)
+            theta = scores[0] if isinstance(scores, tuple) else scores
+
+        data_joint_entropies = joint_entropy_matrix(data, log_base=log_base)
+        data_entropies = data_joint_entropies.diag()
+        data_entropy_sums = data_entropies.unsqueeze(dim=-1) + data_entropies.unsqueeze(dim=0)
+        data_mutual_information = data_entropy_sums - data_joint_entropies
+
+        model_probabilities = self.model.probabilities_from_output(self.model(theta))
+        expected_item_entropies = entropy(model_probabilities.mean(dim=0), log_base=log_base)
+        expected_proportions = (
+            torch.einsum("bik, bjl -> ijkl", model_probabilities, model_probabilities)
+            / model_probabilities.shape[0]
         )
+
+        expected_joint_entropies = entropy(
+            expected_proportions.reshape(
+                expected_proportions.shape[0], expected_proportions.shape[1], -1
+            ),
+            log_base=log_base,
+        )
+        expected_entropy_sums = expected_item_entropies.unsqueeze(
+            dim=-1
+        ) + expected_item_entropies.unsqueeze(dim=0)
+        expected_mutual_information = expected_entropy_sums - expected_joint_entropies
+
+        mid = data_mutual_information - expected_mutual_information
+        amid = torch.abs(mid)
+        mid_df = pd.DataFrame(mid.detach().numpy())
+        mid_df.columns = [f"Item {i + 1}" for i in range(mid.shape[0])]
+        mid_df.index = [f"Item {i + 1}" for i in range(mid.shape[0])]
+        amid_df = pd.DataFrame(amid.detach().numpy())
+        amid_df.columns = [f"Item {i + 1}" for i in range(mid.shape[0])]
+        amid_df.index = [f"Item {i + 1}" for i in range(mid.shape[0])]
+
+        df_no_diag = amid_df.where(~np.eye(amid_df.shape[0], dtype=bool))
+        max_value = df_no_diag.max().max()
+        max_location = df_no_diag.stack().idxmax()
+        logger.info(
+            "Largest AMID is %.2f between %s and %s.", max_value, max_location[0], max_location[1]
+        )
+
+        if sample_hypothesis_test:
+            sample_amids = torch.zeros(samples, *data_mutual_information.shape)
+            for sample in range(samples):
+                logger.debug(
+                    "Computing AMID p-values by null distribution sampling. Sample: %d",
+                    sample + 1,
+                )
+                sample_data = self.model.sample_test_data(theta)
+                sample_joint_entropies = joint_entropy_matrix(sample_data, log_base=log_base)
+                sample_entropies = sample_joint_entropies.diag()
+                sample_entropy_sums = sample_entropies.unsqueeze(
+                    dim=-1
+                ) + sample_entropies.unsqueeze(dim=0)
+                sample_mutual_information = sample_entropy_sums - sample_joint_entropies
+                sample_amids[sample, :, :] = (
+                    sample_mutual_information - expected_mutual_information
+                ).abs()
+
+            observed_amid = amid.unsqueeze(0).expand(sample_amids.shape[0], -1, -1)
+            counts = (sample_amids > observed_amid).sum(dim=0)
+            p_values = counts / sample_amids.shape[0]
+            p_values.fill_diagonal_(torch.nan)
+
+            p_values_df = pd.DataFrame(p_values.detach().numpy())
+            p_values_df.columns = [f"Item {i + 1}" for i in range(p_values.shape[0])]
+            p_values_df.index = [f"Item {i + 1}" for i in range(p_values.shape[0])]
+            return mid_df, amid_df, p_values_df.round(3)
+
+        return mid_df, amid_df, None
 
     @torch.no_grad()
     def sum_score_probabilities(
@@ -526,13 +783,24 @@ class Evaluator:
         torch.Tensor
             A 1D tensor with the probability for each total score.
         """
-        return _local_dependence.sum_score_probabilities(
-            self,
-            latent_density_method=latent_density_method,
-            population_data=population_data,
-            trapezoidal_segments=trapezoidal_segments,
-            sample_size=sample_size,
+        self._validate_latent_density_method(latent_density_method)
+        theta_scores, weights = self._get_theta_scores_and_weights(
+            latent_density_method, population_data, trapezoidal_segments, sample_size
         )
+        probabilities = self.model.item_probabilities(theta_scores)
+        if self.model.mc_correct is not None:
+            probabilities = sum_incorrect_probabilities(
+                probabilities=probabilities, mc_correct=self.model.mc_correct
+            )
+            item_categories = [2] * len(self.model.item_categories)
+        else:
+            item_categories = self.model.item_categories
+
+        conditional_total_score_probs = conditional_score_distribution(
+            probabilities, item_categories
+        )
+        probs = conditional_total_score_probs * weights.view(-1, 1)
+        return probs.sum(dim=0)
 
     @torch.no_grad()
     def marginal_reliability(
@@ -587,15 +855,36 @@ class Evaluator:
 
         where :math:`I(\boldsymbol{\theta})` is the test information and :math:`\sigma^2_\theta` is the variance of the latent variable in the population.
         """
-        return _local_dependence.marginal_reliability(
-            self,
-            latent_density_method=latent_density_method,
-            population_data=population_data,
-            trapezoidal_segments=trapezoidal_segments,
-            sample_size=sample_size,
-            degrees=degrees,
-            rescale=rescale,
+        self._validate_latent_density_method(latent_density_method)
+        theta_scores, weights = self._get_theta_scores_and_weights(
+            latent_density_method, population_data, trapezoidal_segments, sample_size
         )
+
+        var_theta_scores = (
+            self.model.transform_theta(theta_scores)
+            if rescale and self.model.scale
+            else theta_scores
+        )
+
+        theta_mean = (var_theta_scores * weights.view(-1, 1)).sum(dim=0)
+        theta_sq_mean = ((var_theta_scores**2) * weights.view(-1, 1)).sum(dim=0)
+        theta_variance = theta_sq_mean - theta_mean**2
+
+        info = self.model.information(theta_scores, item=False, degrees=degrees, rescale=rescale)
+
+        if degrees is None:
+            info_diag = torch.diagonal(info, dim1=1, dim2=2)
+            reliabilities = (
+                info_diag / (info_diag + 1.0 / theta_variance) * weights.view(-1, 1)
+            ).sum(dim=0)
+        else:
+            theta_centered = var_theta_scores - theta_mean
+            cov_matrix = torch.einsum("bi,bj,b->ij", theta_centered, theta_centered, weights)
+            cos_degrees = torch.tensor(degrees).float().deg2rad_().cos_()
+            dir_variance = torch.einsum("i,ij,j->", cos_degrees, cov_matrix, cos_degrees)
+            reliabilities = (info / (info + 1.0 / dir_variance) * weights).sum(dim=0)
+
+        return reliabilities
 
     def q3(
         self,
@@ -637,14 +926,50 @@ class Evaluator:
         >>> model.fit(train_data=data, algorithm=MML())
         >>> q3, p_value = model.evaluate.q3(data, sample_hypothesis_test=True, samples=300)
         """
-        return _local_dependence.q3(
-            self,
-            data=data,
-            theta=theta,
-            sample_hypothesis_test=sample_hypothesis_test,
-            samples=samples,
-            **kwargs,
+        data = self._require_train_data() if data is None else data.contiguous()
+        if theta is None:
+            scores = self.model.latent_scores(data=data, rescale=False, **kwargs)
+            theta = scores[0] if isinstance(scores, tuple) else scores
+
+        res = self.residuals(data=data, theta=theta, average_over="none", **kwargs)
+        corr_matrix = correlation_matrix(res)
+        corr_matrix.fill_diagonal_(torch.nan)
+        corr_matrix_df = pd.DataFrame(corr_matrix.detach().numpy())
+        corr_matrix_df.columns = [f"Item {i + 1}" for i in range(corr_matrix.shape[0])]
+        corr_matrix_df.index = [f"Item {i + 1}" for i in range(corr_matrix.shape[0])]
+
+        df_no_diag = corr_matrix_df.where(~np.eye(corr_matrix_df.shape[0], dtype=bool))
+        max_value = df_no_diag.max().max()
+        max_location = df_no_diag.stack().idxmax()
+        logger.info(
+            "Largest Q3 is %.2f between %s and %s.", max_value, max_location[0], max_location[1]
         )
+
+        if sample_hypothesis_test:
+            sample_corr_matrices = torch.zeros(samples, *corr_matrix.shape)
+            for sample in range(samples):
+                logger.debug(
+                    "Computing Q3 p-values by null distribution sampling. Sample: %d",
+                    sample + 1,
+                )
+                sample_data = self.model.sample_test_data(theta)
+                sample_residuals = self.residuals(
+                    sample_data, theta=theta, average_over="none", **kwargs
+                )
+                sample_corr_matrices[sample, :, :] = correlation_matrix(sample_residuals)
+
+            observed_q3 = corr_matrix.unsqueeze(0).expand(sample_corr_matrices.shape[0], -1, -1)
+            counts1 = (sample_corr_matrices < observed_q3).sum(dim=0)
+            counts2 = (sample_corr_matrices >= observed_q3).sum(dim=0)
+            p_values = torch.min(counts1, counts2).float() * 2 / sample_corr_matrices.shape[0]
+            p_values.fill_diagonal_(torch.nan)
+
+            p_values_df = pd.DataFrame(p_values.detach().numpy())
+            p_values_df.columns = [f"Item {i + 1}" for i in range(corr_matrix.shape[0])]
+            p_values_df.index = [f"Item {i + 1}" for i in range(corr_matrix.shape[0])]
+            return corr_matrix_df.round(3), p_values_df.round(3)
+
+        return corr_matrix_df.round(3), None
 
     def _observed_item_score_proportions(self, data: torch.Tensor) -> torch.Tensor:
         """
@@ -660,7 +985,15 @@ class Evaluator:
         torch.Tensor
             A 2D tensor with the observed item score proportions. The first dimension represents the items and the second dimension represents the item categories.
         """
-        return _fit_statistics.observed_item_score_proportions(self, data)
+        item_responses = self.model.item_categories
+        item_score_proportions = torch.zeros(len(item_responses), max(item_responses))
+        missing_mask = get_missing_mask(data)
+        for item_i, _ in enumerate(item_responses):
+            counts = torch.bincount(
+                data[:, item_i][~missing_mask[:, item_i]].int(), minlength=max(item_responses)
+            )
+            item_score_proportions[item_i, :] = counts.float() / counts.sum()
+        return item_score_proportions
 
     @torch.no_grad()
     def _min_max_theta_for_integration(
@@ -680,7 +1013,7 @@ class Evaluator:
         tuple[torch.Tensor, torch.Tensor]
             A tuple with 1D tensors, containing the min and max integration theta scores of each latent variable.
         """
-        return _density.min_max_theta_for_integration(self, theta=theta)
+        return _density.min_max_theta_for_integration(self.model, theta=theta)
 
     @torch.no_grad()
     def _grouped_theta_probabilities(self, grouped_theta: tuple[torch.Tensor, ...]) -> torch.Tensor:
@@ -697,7 +1030,15 @@ class Evaluator:
         torch.Tensor
             A 3D torch tensor with group averages. The first dimension represents the groups, the second dimension represents the items and the third dimension represents the item categories.
         """
-        return _fit_statistics.grouped_theta_probabilities(self, grouped_theta)
+        group_probabilities = torch.zeros(
+            len(grouped_theta),
+            len(self.model.item_categories),
+            max(self.model.item_categories),
+        )
+        for group_i, group in enumerate(grouped_theta):
+            item_probabilities = self.model.item_probabilities(group)
+            group_probabilities[group_i, :, :] = item_probabilities.mean(dim=0)
+        return group_probabilities
 
     @torch.no_grad()
     def _grouped_data_probabilities(self, grouped_data: tuple[torch.Tensor, ...]) -> torch.Tensor:
@@ -714,10 +1055,21 @@ class Evaluator:
         torch.Tensor
             A 3D torch tensor with group averages. The first dimension represents the groups, the second dimension represents the items and the third dimension represents the item categories.
         """
-        return _fit_statistics.grouped_data_probabilities(self, grouped_data)
+        item_responses = self.model.item_categories
+        group_probabilities = torch.zeros(
+            len(grouped_data), len(item_responses), max(item_responses)
+        )
+        for group_i, group in enumerate(grouped_data):
+            missing_mask = get_missing_mask(group)
+            for item_i, _ in enumerate(item_responses):
+                counts = torch.bincount(
+                    group[:, item_i][~missing_mask[:, item_i]].int(), minlength=max(item_responses)
+                )
+                group_probabilities[group_i, item_i, :] = counts.float() / counts.sum()
+        return group_probabilities
 
     def _validate_latent_density_method(self, latent_density_method: str) -> None:
-        _density.validate_latent_density_method(self, latent_density_method)
+        _density.validate_latent_density_method(self.model, latent_density_method)
 
     def _get_theta_scores_and_weights(
         self,
@@ -728,15 +1080,24 @@ class Evaluator:
         ml_map_device: str = "cuda" if torch.cuda.is_available() else "cpu",
         lbfgs_learning_rate: float = 0.25,
     ):
-        return _density.get_theta_scores_and_weights(
-            self,
-            latent_density_method=latent_density_method,
-            population_data=population_data,
-            trapezoidal_segments=trapezoidal_segments,
-            sample_size=sample_size,
-            ml_map_device=ml_map_device,
-            lbfgs_learning_rate=lbfgs_learning_rate,
+        theta_scores = _density.resolve_population_theta_scores(
+            self.model, population_data, ml_map_device, lbfgs_learning_rate
         )
+        if latent_density_method in ["data", "encoder sampling"]:
+            weights = torch.ones(theta_scores.shape[0]) / theta_scores.shape[0]
+            if latent_density_method == "encoder sampling":
+                if not isinstance(self.model.algorithm, VAE):
+                    raise ValueError(
+                        "Encoder sampling is only available for variational autoencoder models."
+                    )
+                theta_scores = self.model.algorithm.sample_latent_variables(
+                    model=self.model, sample_size=sample_size, input_data=population_data
+                )
+        else:
+            theta_scores, weights = self._get_theta_scores_and_weights_for_latent_density_methods(
+                latent_density_method, theta_scores, population_data, trapezoidal_segments
+            )
+        return theta_scores, weights
 
     def _get_theta_scores_and_weights_for_latent_density_methods(
         self,
@@ -745,10 +1106,34 @@ class Evaluator:
         population_data: torch.Tensor | None,
         trapezoidal_segments: int,
     ):
-        return _density.get_theta_scores_and_weights_for_latent_density_methods(
-            self,
+        if latent_density_method != "standard normal" and (
+            population_data is not None
+            or (
+                (
+                    latent_density_method != "qmvn"
+                    or not isinstance(self.latent_density, QuantileMVNormal)
+                )
+                and (
+                    latent_density_method != "gmm"
+                    or not isinstance(self.latent_density, GaussianMixtureModel)
+                )
+            )
+        ):
+            self.approximate_latent_density(
+                theta_scores=theta_scores, approximation=latent_density_method
+            )
+
+        if latent_density_method == "standard normal":
+            min_theta = torch.full((self.model.latent_variables,), -6.0, device=theta_scores.device)
+            max_theta = torch.full((self.model.latent_variables,), 6.0, device=theta_scores.device)
+        else:
+            min_theta, max_theta = self._min_max_theta_for_integration(theta_scores)
+
+        return _density.build_trapezoidal_grid_and_weights(
+            model=self.model,
             latent_density_method=latent_density_method,
-            theta_scores=theta_scores,
-            population_data=population_data,
+            min_theta=min_theta,
+            max_theta=max_theta,
             trapezoidal_segments=trapezoidal_segments,
+            latent_density=self.latent_density,
         )

@@ -1,19 +1,32 @@
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pandas as pd
+import plotly.express as px
 import plotly.graph_objects as go
 import plotly.io as pio
 import torch
 
-from irtorch.plotter import _distributions, _items, _primitives, _surfaces
-from irtorch.plotter._primitives import DEFAULT_COLORSCALE
+from irtorch._internal_utils import entropy
+from irtorch.estimation_algorithms import AE, VAE
+from irtorch.plotter._primitives import (
+    DEFAULT_COLORSCALE,
+    build_theta_grid,
+    generate_grayscale_colors,
+    line_plot_2d,
+    surface_plot_3d,
+    trim_monotonic_boundary,
+    validate_plot_latent_args,
+)
 
 if TYPE_CHECKING:
     from irtorch.models.base_irt_model import BaseIRTModel
 
 pio.templates.default = "plotly_white"
+logger = logging.getLogger("irtorch")
 
 
 class Plotter:
@@ -42,7 +55,60 @@ class Plotter:
         go.Figure
             The Plotly Figure object for the plot.
         """
-        return _distributions.training_history(self)
+        if self.model.algorithm is None or all(
+            len(val) == 0 for val in self.model.algorithm.training_history.values()
+        ):
+            logger.error("Model has not been trained yet")
+            raise AttributeError("Model has not been trained yet")
+
+        history = self.model.algorithm.training_history
+        data_frames = []
+
+        if isinstance(self.model.algorithm, (AE, VAE)):
+            x_label = "Iteration interval"
+        else:
+            x_label = "Iteration"
+
+        if "train_loss" in history and len(history["train_loss"]) > 0:
+            train_df = pd.DataFrame(
+                {
+                    x_label: range(1, len(history["train_loss"]) + 1),
+                    "Loss": history["train_loss"],
+                    "Type": "Training",
+                }
+            )
+            data_frames.append(train_df)
+
+        if "validation_loss" in history and len(history["validation_loss"]) > 0:
+            validation_df = pd.DataFrame(
+                {
+                    x_label: range(1, len(history["validation_loss"]) + 1),
+                    "Loss": history["validation_loss"],
+                    "Type": "Validation",
+                }
+            )
+            data_frames.append(validation_df)
+
+        if not data_frames:
+            raise ValueError("No training or validation loss data available for plotting.")
+
+        plot_df = pd.concat(data_frames)
+
+        fig = px.line(
+            plot_df,
+            x=x_label,
+            y="Loss",
+            color="Type",
+            labels={"Loss": "Loss", x_label: x_label},
+            title="Training History",
+        )
+
+        if plot_df["Type"].nunique() > 1:
+            fig.update_layout(showlegend=True)
+        else:
+            fig.update_layout(showlegend=False)
+
+        return fig
 
     @torch.no_grad()
     def latent_score_distribution(
@@ -93,19 +159,46 @@ class Plotter:
         go.Figure
             The Plotly Figure object for the plot.
         """
-        return _distributions.latent_score_distribution(
-            self,
-            scores_to_plot=scores_to_plot,
-            population_data=population_data,
-            latent_variables=latent_variables,
+        if len(latent_variables) > 2:
+            raise ValueError(
+                "Can only plot 1 or 2 latent variables. Select a subset using the latent_variables argument."
+            )
+        if len(latent_variables) > self.model.latent_variables:
+            raise ValueError(
+                f"Cannot plot {len(latent_variables)} dimensions. "
+                f"Fitted model is a {self.model.latent_variables} dimensional model."
+            )
+        if max(latent_variables) > self.model.latent_variables:
+            raise ValueError(
+                f"Cannot plot latent variable {latent_variables}. "
+                f"Fitted model is a {self.model.latent_variables} dimensional model."
+            )
+
+        if scores_to_plot is None:
+            if population_data is None:
+                if self.model.algorithm is None or self.model.algorithm.train_data is None:
+                    raise AttributeError("Model has not been trained yet")
+                population_data = self.model.algorithm.train_data
+            else:
+                population_data = population_data.contiguous()
+
+            computed = self.model.latent_scores(data=population_data, rescale=rescale, **kwargs)
+            scores = computed[0] if isinstance(computed, tuple) else computed
+        else:
+            scores = scores_to_plot
+
+        if scores[:, [i - 1 for i in latent_variables]].shape[1] > 1:
+            x_label = x_label or f"Latent variable {latent_variables[0]}"
+            y_label = y_label or f"Latent variable {latent_variables[1]}"
+
+        return self._distribution_plot(
+            latent_scores=scores[:, [i - 1 for i in latent_variables]],
             title=title,
             x_label=x_label,
             y_label=y_label,
             color=color,
             contour_colorscale=contour_colorscale,
             contour_plot_bins=contour_plot_bins,
-            rescale=rescale,
-            **kwargs,
         )
 
     def item_entropy(
@@ -158,20 +251,58 @@ class Plotter:
         go.Figure
             The Plotly Figure object for the plot.
         """
-        return _items.item_entropy(
-            self,
-            item=item,
-            latent_variables=latent_variables,
-            title=title,
-            x_label=x_label,
-            y_label=y_label,
-            color=color,
+        validate_plot_latent_args(
+            self.model.latent_variables, latent_variables, theta_range, second_theta_range
+        )
+        if steps is None:
+            steps = 100 if len(latent_variables) == 1 else 18
+
+        latent_indices = [theta - 1 for theta in latent_variables]
+        theta_grid = build_theta_grid(
+            self.model,
+            latent_variables,
+            theta_range,
+            second_theta_range,
+            steps,
+            fixed_thetas,
+            latent_indices,
+            rescale,
+        )
+
+        mean_output = self.model(theta_grid)
+        item_entropies = entropy(self.model.probabilities_from_output(mean_output))[:, item - 1]
+
+        if rescale and self.model.scale:
+            scores_to_plot = self.model.transform_theta(theta_grid)[:, latent_indices]
+        else:
+            scores_to_plot = theta_grid[:, [var - 1 for var in latent_variables]]
+            if scores_to_plot.dim() == 1:
+                scores_to_plot = scores_to_plot.unsqueeze(1)
+
+        if len(latent_variables) == 1:
+            scores_to_plot.squeeze_()
+            scores_to_plot, item_entropies = trim_monotonic_boundary(scores_to_plot, item_entropies)
+            fig = line_plot_2d(
+                x=scores_to_plot,
+                y=item_entropies,
+                title=title or f"Item {item} entropy",
+                x_label=x_label or "Latent variable",
+                y_label=y_label or "Entropy",
+                color=color or None,
+            )
+            fig.update_yaxes(range=[0, None])
+            return fig
+
+        grid_size = int(np.sqrt(item_entropies.numel()))
+        return surface_plot_3d(
+            x=scores_to_plot[:, 0].reshape((grid_size, grid_size)),
+            y=scores_to_plot[:, 1].reshape((grid_size, grid_size)),
+            z=item_entropies.reshape((grid_size, grid_size)),
+            title=title or f"Item {item} entropy",
+            x_label=x_label or "Latent variable 1",
+            y_label=y_label or "Latent variable 2",
+            z_label="Entropy",
             colorscale=colorscale,
-            theta_range=theta_range,
-            second_theta_range=second_theta_range,
-            steps=steps,
-            fixed_thetas=fixed_thetas,
-            rescale=rescale,
         )
 
     def log_likelihood(
@@ -230,22 +361,87 @@ class Plotter:
         go.Figure
             The Plotly Figure object for the plot.
         """
-        return _surfaces.log_likelihood(
-            self,
-            data=data,
-            latent_variables=latent_variables,
-            items=items,
-            expected_sum_score=expected_sum_score,
-            title=title,
-            x_label=x_label,
-            y_label=y_label,
-            color=color,
+        validate_plot_latent_args(
+            self.model.latent_variables, latent_variables, theta_range, second_theta_range
+        )
+        if steps is None:
+            steps = 100 if len(latent_variables) == 1 else 18
+
+        latent_indices = [theta - 1 for theta in latent_variables]
+        theta_grid = build_theta_grid(
+            self.model,
+            latent_variables,
+            theta_range,
+            second_theta_range,
+            steps,
+            fixed_thetas,
+            latent_indices,
+            rescale,
+        )
+
+        if expected_sum_score:
+            scores_to_plot = self.model.expected_scores(
+                theta_grid, return_item_scores=False
+            ).unsqueeze(1)
+        elif rescale and self.model.scale:
+            scores_to_plot = self.model.transform_theta(theta_grid)[:, latent_indices]
+        else:
+            scores_to_plot = theta_grid[:, [var - 1 for var in latent_variables]]
+            if scores_to_plot.dim() == 1:
+                scores_to_plot = scores_to_plot.unsqueeze(1)
+
+        duplicated_data = data.repeat(theta_grid.shape[0], 1)
+        ll_values = self.model.evaluate.log_likelihood(
+            duplicated_data, theta_grid, reduction="none"
+        )
+        if items is not None:
+            item_mask = torch.zeros(self.model.items, dtype=torch.bool)
+            item_mask[[item - 1 for item in items]] = 1
+            ll_values = ll_values[:, item_mask]
+
+        ll_values = ll_values.sum(dim=1)
+
+        if len(latent_variables) == 1:
+            scores_to_plot.squeeze_()
+            scores_to_plot, ll_values = trim_monotonic_boundary(
+                scores_to_plot, ll_values.detach_().squeeze_()
+            )
+
+            if x_label is None and expected_sum_score:
+                x_label = "Expected sum score"
+
+            fig = line_plot_2d(
+                x=scores_to_plot,
+                y=ll_values,
+                title=title or None,
+                x_label=x_label or "Latent variable",
+                y_label=y_label or "Log-likelihood",
+                color=color or None,
+            )
+            if expected_sum_score:
+                fig.add_vline(x=data.sum().item(), line_dash="dash", line_color="gray", opacity=0.7)
+                fig.add_annotation(
+                    x=data.sum().item(),
+                    y=1.0,
+                    yref="paper",
+                    text=f"Observed sum score: {data.sum().item()}",
+                    showarrow=True,
+                    arrowhead=1,
+                    ax=0,
+                    ay=-40,
+                )
+            return fig
+
+        grid_size = int(np.sqrt(ll_values.numel()))
+        return surface_plot_3d(
+            x=scores_to_plot[:, 0].reshape((grid_size, grid_size)),
+            y=scores_to_plot[:, 1].reshape((grid_size, grid_size)),
+            z=ll_values.reshape((grid_size, grid_size)),
+            title=title or "Log-likelihood",
+            x_label=x_label or "Latent variable 1",
+            y_label=y_label or "Latent variable 2",
+            z_label="Log-likelihood",
             colorscale=colorscale,
-            theta_range=theta_range,
-            second_theta_range=second_theta_range,
-            steps=steps,
-            fixed_thetas=fixed_thetas,
-            rescale=rescale,
         )
 
     @torch.no_grad()
@@ -283,15 +479,40 @@ class Plotter:
         go.Figure
             The Plotly Figure object for the plot.
         """
-        return _items.item_latent_variable_relationships(
-            self,
-            relationships=relationships,
-            theta=theta,
+        if relationships is None:
+            if theta is None:
+                if (
+                    self.model.algorithm is not None
+                    and self.model.algorithm.training_theta_scores is not None
+                ):
+                    theta = self.model.algorithm.training_theta_scores
+                else:
+                    raise ValueError(
+                        "relationships or theta need to be provided if there are no training theta scores."
+                    )
+            relationships = self.model.expected_item_score_gradients(theta).mean(dim=0)
+
+        relationships_np = relationships.numpy()
+
+        df = pd.DataFrame(relationships_np)
+        df.columns = [f"{i + 1}" for i in range(df.shape[1])]
+        df.index = [f"Item {i + 1}" for i in range(df.shape[0])]
+
+        fig = px.imshow(
+            df,
+            labels={"x": x_label, "y": y_label, "color": "Relationship"},
+            x=df.columns,
+            y=df.index,
+            aspect="auto",
             title=title,
-            x_label=x_label,
-            y_label=y_label,
-            colorscale=colorscale,
+            color_continuous_scale=colorscale,
         )
+
+        base_height = 200
+        per_item_height = 20
+        total_height = base_height + (per_item_height * 80)
+        fig.update_layout(height=total_height, width=800)
+        return fig
 
     @torch.no_grad()
     def item_probabilities(
@@ -359,25 +580,106 @@ class Plotter:
         go.Figure
             The Plotly Figure object for the plot.
         """
-        return _items.item_probabilities(
-            self,
-            item=item,
-            latent_variables=latent_variables,
-            title=title,
-            x_label=x_label,
-            y_label=y_label,
-            theta_range=theta_range,
-            second_theta_range=second_theta_range,
-            steps=steps,
-            fixed_thetas=fixed_thetas,
-            plot_group_fit=plot_group_fit,
-            group_fit_groups=group_fit_groups,
-            group_fit_data=group_fit_data,
-            group_fit_population_theta=group_fit_population_theta,
-            theta_estimation=theta_estimation,
+        model_dim = self.model.latent_variables
+        validate_plot_latent_args(model_dim, latent_variables, theta_range, second_theta_range)
+        if plot_group_fit and model_dim > 1:
+            raise TypeError(
+                "Group fit plots are only supported for unidimensional models with one latent variable"
+            )
+        if steps is None:
+            steps = 200 if len(latent_variables) == 1 else 25
+
+        latent_indices = [theta - 1 for theta in latent_variables]
+
+        mask = torch.ones(model_dim, dtype=torch.bool)
+        mask[latent_indices] = False
+        if fixed_thetas is None:
+            if (
+                self.model.algorithm is not None
+                and hasattr(self.model.algorithm, "training_theta_scores")
+                and self.model.algorithm.training_theta_scores is not None
+            ):
+                fixed_thetas = (
+                    self.model.algorithm.training_theta_scores[:, mask].median(dim=0).values
+                )
+            else:
+                fixed_thetas = torch.zeros(model_dim)[mask]
+        elif len(fixed_thetas) != model_dim - len(latent_variables):
+            raise TypeError(
+                "If specified, the number of fixed latent variables needs to be the same as the number of variables in the model not used for plotting."
+            )
+
+        theta_grid = build_theta_grid(
+            self.model,
+            latent_variables,
+            theta_range,
+            second_theta_range,
+            steps,
+            fixed_thetas,
+            latent_indices,
+            rescale,
+        )
+
+        if rescale and self.model.scale:
+            scores_to_plot = self.model.transform_theta(theta_grid)
+        else:
+            scores_to_plot = theta_grid
+
+        if plot_derivative and len(latent_variables) == 1:
+            prob_matrix = self.model.probability_gradients(theta_grid, rescale)[
+                :, item - 1, : self.model.item_categories[item - 1], latent_variables[0] - 1
+            ]
+        else:
+            prob_matrix = self.model.item_probabilities(theta_grid)[
+                :, item - 1, : self.model.item_categories[item - 1]
+            ]
+
+        if len(latent_variables) == 1:
+            group_probs_data: torch.Tensor | None = None
+            group_probs_model: torch.Tensor | None = None
+            latent_group_means: torch.Tensor | None = None
+            if plot_group_fit:
+                (
+                    group_probs_data,
+                    group_probs_model,
+                    latent_group_means,
+                ) = self.model.evaluate.latent_group_probabilities(
+                    data=group_fit_data,
+                    theta=group_fit_population_theta,
+                    rescale=rescale,
+                    latent_variable=latent_variables[0],
+                    groups=group_fit_groups,
+                    theta_estimation=theta_estimation,
+                )
+
+                group_probs_data = group_probs_data[
+                    :, item - 1, 0 : self.model.item_categories[item - 1]
+                ]
+                group_probs_model = group_probs_model[
+                    :, item - 1, 0 : self.model.item_categories[item - 1]
+                ]
+
+            return self._item_probabilities_plot(
+                scores_to_plot[:, latent_indices[0]],
+                prob_matrix,
+                latent_group_means,
+                group_probs_data,
+                group_probs_model,
+                title=title or f"IRF - Item {item}",
+                x_label=x_label or "Latent variable",
+                y_label=y_label or "Probability",
+                grayscale=grayscale,
+            )
+
+        return self._item_probabilities_3dplot(
+            scores_to_plot[:, latent_indices[0]],
+            scores_to_plot[:, latent_indices[1]],
+            prob_matrix,
+            title=title or f"IRF - Item {item}",
+            x_label=x_label or f"Latent variable {latent_variables[0]}",
+            y_label=y_label or f"Latent variable {latent_variables[1]}",
+            z_label="Probability",
             grayscale=grayscale,
-            plot_derivative=plot_derivative,
-            rescale=rescale,
         )
 
     @torch.no_grad()
@@ -437,21 +739,72 @@ class Plotter:
         go.Figure
             The Plotly Figure object for the plot.
         """
-        return _surfaces.information(
-            self,
-            items=items,
-            latent_variables=latent_variables,
-            degrees=degrees,
-            title=title,
-            x_label=x_label,
-            y_label=y_label,
-            color=color,
+        model_dim = self.model.latent_variables
+        validate_plot_latent_args(model_dim, latent_variables, theta_range, second_theta_range)
+        if degrees is None and model_dim > 1:
+            raise ValueError("Degrees must be provided for multidimensional models.")
+        if steps is None:
+            steps = 100 if len(latent_variables) == 1 else 18
+
+        latent_indices = [theta - 1 for theta in latent_variables]
+        theta_grid = build_theta_grid(
+            self.model,
+            latent_variables,
+            theta_range,
+            second_theta_range,
+            steps,
+            fixed_thetas,
+            latent_indices,
+            rescale,
+        )
+
+        if theta_grid.shape[0] > 2000:
+            logger.warning(
+                "A large grid of latent variable values is used for plotting. This may take a while. Consider lowering the steps argument."
+            )
+
+        if rescale and self.model.scale:
+            scores_to_plot = self.model.transform_theta(theta_grid)
+        else:
+            scores_to_plot = theta_grid[:, [var - 1 for var in latent_variables]]
+            if scores_to_plot.dim() == 1:
+                scores_to_plot = scores_to_plot.unsqueeze(1)
+
+        if items is not None:
+            item_mask = torch.zeros(self.model.items, dtype=torch.bool)
+            item_mask[[item - 1 for item in items]] = 1
+            info_values = self.model.information(
+                theta_grid, item=True, degrees=degrees, rescale=rescale
+            )[:, item_mask].sum(dim=1)
+        else:
+            info_values = self.model.information(
+                theta_grid, item=False, degrees=degrees, rescale=rescale
+            )
+
+        if len(latent_variables) == 1:
+            scores_to_plot.squeeze_()
+            scores_to_plot, info_values = trim_monotonic_boundary(
+                scores_to_plot, info_values.detach_().squeeze_()
+            )
+            return line_plot_2d(
+                x=scores_to_plot,
+                y=info_values,
+                title=title or "Information",
+                x_label=x_label or "Latent variable",
+                y_label=y_label or "Information",
+                color=color or None,
+            )
+
+        grid_size = int(np.sqrt(info_values.numel()))
+        return surface_plot_3d(
+            x=scores_to_plot[:, 0].reshape((grid_size, grid_size)),
+            y=scores_to_plot[:, 1].reshape((grid_size, grid_size)),
+            z=info_values.reshape((grid_size, grid_size)),
+            title=title or "Information",
+            x_label=x_label or "Latent variable 1",
+            y_label=y_label or "Latent variable 2",
+            z_label="Information",
             colorscale=colorscale,
-            theta_range=theta_range,
-            second_theta_range=second_theta_range,
-            steps=steps,
-            fixed_thetas=fixed_thetas,
-            rescale=rescale,
         )
 
     def expected_sum_score(
@@ -505,75 +858,67 @@ class Plotter:
         go.Figure
             The plotly Figure object for the plot.
         """
-        return _surfaces.expected_sum_score(
-            self,
-            items=items,
-            latent_variables=latent_variables,
-            title=title,
-            x_label=x_label,
-            y_label=y_label,
-            color=color,
-            colorscale=colorscale,
-            theta_range=theta_range,
-            second_theta_range=second_theta_range,
-            steps=steps,
-            fixed_thetas=fixed_thetas,
-            rescale=rescale,
+        validate_plot_latent_args(
+            self.model.latent_variables, latent_variables, theta_range, second_theta_range
+        )
+        if steps is None:
+            steps = 100 if len(latent_variables) == 1 else 18
+
+        latent_indices = [theta - 1 for theta in latent_variables]
+        theta_grid = build_theta_grid(
+            self.model,
+            latent_variables,
+            theta_range,
+            second_theta_range,
+            steps,
+            fixed_thetas,
+            latent_indices,
+            rescale,
         )
 
-    def _get_theta_grid_for_plotting(
-        self,
-        latent_variables,
-        theta_range,
-        second_theta_range,
-        steps,
-        fixed_thetas,
-        latent_indices,
-        rescale,
-    ) -> torch.Tensor:
-        return _primitives.get_theta_grid_for_plotting(
-            self,
-            latent_variables=latent_variables,
-            theta_range=theta_range,
-            second_theta_range=second_theta_range,
-            steps=steps,
-            fixed_thetas=fixed_thetas,
-            latent_indices=latent_indices,
-            rescale=rescale,
-        )
+        if items is not None:
+            sum_scores = self.model.expected_scores(theta_grid, return_item_scores=True)[
+                :, [item - 1 for item in items]
+            ].sum(dim=1)
+        else:
+            sum_scores = self.model.expected_scores(theta_grid, return_item_scores=False)
 
-    def _2d_line_plot(
-        self,
-        x: torch.Tensor,
-        y: torch.Tensor,
-        title: str | None,
-        x_label: str,
-        y_label: str,
-        color: str | None,
-    ) -> go.Figure:
-        return _primitives.line_plot_2d(
-            x=x, y=y, title=title, x_label=x_label, y_label=y_label, color=color
-        )
+        if rescale and self.model.scale:
+            scores_to_plot = self.model.transform_theta(theta_grid)[:, latent_indices]
+        else:
+            scores_to_plot = theta_grid[:, [var - 1 for var in latent_variables]]
+            if scores_to_plot.dim() == 1:
+                scores_to_plot = scores_to_plot.unsqueeze(1)
 
-    def _3d_surface_plot(
-        self,
-        x: torch.Tensor,
-        y: torch.Tensor,
-        z: torch.Tensor,
-        title: str | None,
-        x_label: str,
-        y_label: str,
-        z_label: str,
-        colorscale: str,
-    ) -> go.Figure:
-        return _primitives.surface_plot_3d(
-            x=x,
-            y=y,
-            z=z,
-            title=title,
-            x_label=x_label,
-            y_label=y_label,
-            z_label=z_label,
+        if items is not None and len(items) == 1:
+            title = f"Expected score. Item {items[0]}" if title is None else title
+
+        if len(latent_variables) == 1:
+            if items is not None and len(items) == 1:
+                y_label = "Expected item score" if y_label is None else y_label
+            scores_to_plot.squeeze_()
+            scores_to_plot, sum_scores = trim_monotonic_boundary(scores_to_plot, sum_scores)
+
+            fig = line_plot_2d(
+                x=scores_to_plot,
+                y=sum_scores,
+                title=title or "Expected sum score",
+                x_label=x_label or "Latent variable",
+                y_label=y_label or "Expected sum score",
+                color=color or None,
+            )
+            fig.update_yaxes(range=[0, None])
+            return fig
+
+        grid_size = int(np.sqrt(sum_scores.numel()))
+        return surface_plot_3d(
+            x=scores_to_plot[:, 0].reshape((grid_size, grid_size)),
+            y=scores_to_plot[:, 1].reshape((grid_size, grid_size)),
+            z=sum_scores.reshape((grid_size, grid_size)),
+            title=title or "Expected sum score",
+            x_label=x_label or "Latent variable 1",
+            y_label=y_label or "Latent variable 2",
+            z_label="Expected sum score",
             colorscale=colorscale,
         )
 
@@ -618,18 +963,76 @@ class Plotter:
         go.Figure
             The Plotly Figure object for the plot.
         """
-        return _items.item_probabilities_plot(
-            self,
-            latent_scores=latent_scores,
-            prob_matrix=prob_matrix,
-            latent_group_means=latent_group_means,
-            group_probs_data=group_probs_data,
-            group_probs_model=group_probs_model,
-            x_label=x_label,
-            y_label=y_label,
-            title=title,
-            grayscale=grayscale,
+        latent_scores, prob_matrix = trim_monotonic_boundary(latent_scores, prob_matrix)
+
+        latent_scores_np = latent_scores.cpu().numpy()
+        prob_matrix_np = prob_matrix.cpu().numpy()
+        latent_group_means_np = (
+            latent_group_means.cpu().numpy() if latent_group_means is not None else None
         )
+        group_probs_data_np = (
+            group_probs_data.cpu().numpy() if group_probs_data is not None else None
+        )
+        group_probs_model_np = (
+            group_probs_model.cpu().numpy() if group_probs_model is not None else None
+        )
+
+        fig = go.Figure()
+        num_categories = prob_matrix_np.shape[1]
+
+        if grayscale:
+            colors = generate_grayscale_colors(num_categories)
+        else:
+            colors = px.colors.qualitative.Plotly
+
+        if len(colors) < num_categories:
+            colors = colors * (num_categories // len(colors) + 1)
+
+        for i in range(prob_matrix_np.shape[1]):
+            response_text = f"Option {i + 1}" if self.model.mc_correct is not None else f"{i}"
+            color = colors[i % len(colors)]
+            fig.add_trace(
+                go.Scatter(
+                    x=latent_scores_np,
+                    y=prob_matrix_np[:, i],
+                    mode="lines",
+                    name=response_text,
+                    line={"color": color},
+                )
+            )
+
+            if (
+                latent_group_means_np is not None
+                and group_probs_data_np is not None
+                and group_probs_model_np is not None
+            ):
+                fig.add_trace(
+                    go.Scatter(
+                        x=latent_group_means_np,
+                        y=group_probs_data_np[:, i],
+                        mode="markers",
+                        name="Data",
+                        marker={"symbol": "circle-open", "color": color},
+                    )
+                )
+                fig.add_trace(
+                    go.Scatter(
+                        x=latent_group_means_np,
+                        y=group_probs_model_np[:, i],
+                        mode="markers",
+                        name="Model",
+                        marker={"symbol": "circle", "color": color},
+                    )
+                )
+
+        legend_title = "Item response" if self.model.mc_correct is not None else "Score"
+        fig.update_layout(
+            title=title,
+            xaxis_title=x_label,
+            yaxis_title=y_label,
+            legend_title=legend_title,
+        )
+        return fig
 
     def _item_probabilities_3dplot(
         self,
@@ -669,17 +1072,62 @@ class Plotter:
         go.Figure
             The Plotly Figure object for the plot.
         """
-        return _items.item_probabilities_3dplot(
-            self,
-            latent_variable_x=latent_variable_x,
-            latent_variable_y=latent_variable_y,
-            prob_matrix=prob_matrix,
+        latent_variable_x_np = latent_variable_x.cpu().numpy()
+        latent_variable_y_np = latent_variable_y.cpu().numpy()
+        prob_matrix_np = prob_matrix.cpu().numpy()
+        steps = int(np.sqrt(len(latent_variable_x_np)))
+        num_responses = prob_matrix_np.shape[1]
+
+        x = np.array(latent_variable_x_np).reshape((steps, steps))
+        y = np.array(latent_variable_y_np).reshape((steps, steps))
+
+        if grayscale:
+            colors = generate_grayscale_colors(num_responses)
+        else:
+            colors = px.colors.qualitative.Plotly
+
+        if len(colors) < num_responses:
+            colors += colors * (num_responses // len(colors) + 1)
+
+        fig = go.Figure()
+        for response_category in range(num_responses):
+            z = prob_matrix_np[:, response_category].reshape((steps, steps))
+            fig.add_trace(
+                go.Surface(
+                    x=x,
+                    y=y,
+                    z=z,
+                    name=f"Response {response_category}",
+                    showscale=False,
+                    colorscale=[
+                        (0, colors[response_category % len(colors)]),
+                        (1, colors[response_category % len(colors)]),
+                    ],
+                )
+            )
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[None],
+                    y=[None],
+                    z=[None],
+                    mode="markers",
+                    marker={"size": 10, "color": colors[response_category % len(colors)]},
+                    showlegend=True,
+                    name=f"Response {response_category}",
+                )
+            )
+
+        fig.update_layout(
             title=title,
-            x_label=x_label,
-            y_label=y_label,
-            z_label=z_label,
-            grayscale=grayscale,
+            scene={
+                "xaxis_title": x_label,
+                "yaxis_title": y_label,
+                "zaxis_title": z_label,
+            },
+            legend_title="Item responses",
+            autosize=True,
         )
+        return fig
 
     def _distribution_plot(
         self,
@@ -715,23 +1163,37 @@ class Plotter:
         go.Figure
             The Plotly Figure object for the plot.
         """
-        return _distributions.distribution_plot(
-            self,
-            latent_scores=latent_scores,
-            title=title,
-            x_label=x_label,
-            y_label=y_label,
-            color=color,
-            contour_colorscale=contour_colorscale,
-            contour_plot_bins=contour_plot_bins,
+        latent_scores_np = latent_scores.cpu().numpy()
+        latent_variables = latent_scores_np.shape[1]
+
+        if latent_variables > 2:
+            raise ValueError("Can not plot for more than two latent score dimensions.")
+
+        if latent_variables == 1:
+            if x_label is None:
+                x_label = "Latent variable"
+            return self._single_latent_variable_distribution_plot(
+                latent_scores_np.squeeze(), title, x_label, color
+            )
+
+        if x_label is None:
+            x_label = "Latent variable 1"
+        if y_label is None:
+            y_label = "Latent variable 2"
+        return self._two_latent_variables_distribution_plot(
+            latent_scores_np, title, x_label, y_label, contour_colorscale, contour_plot_bins
         )
 
     def _single_latent_variable_distribution_plot(
         self, scores: np.ndarray, title: str | None, x_label: str, color: str | None
     ) -> go.Figure:
-        return _distributions.single_latent_variable_distribution_plot(
-            scores=scores, title=title, x_label=x_label, color=color
-        )
+        df = pd.DataFrame(scores, columns=["values"])
+        histogram_kwargs: dict[str, object] = {"x": "values", "marginal": "box"}
+        if color:
+            histogram_kwargs["color_discrete_sequence"] = [color]
+        fig = px.histogram(df, **histogram_kwargs)
+        fig.update_layout(title=title, xaxis_title=x_label)
+        return fig
 
     def _two_latent_variables_distribution_plot(
         self,
@@ -742,32 +1204,23 @@ class Plotter:
         contour_colorscale: str,
         contour_plot_bins: int | None,
     ) -> go.Figure:
-        return _distributions.two_latent_variables_distribution_plot(
-            scores=scores,
-            title=title,
-            x_label=x_label,
-            y_label=y_label,
-            contour_colorscale=contour_colorscale,
-            contour_plot_bins=contour_plot_bins,
+        if contour_plot_bins is None:
+            contour_plot_bins = int(np.log2(scores.shape[0])) + 1  # Sturges' Rule
+        histogram2d, x_edges, y_edges = np.histogram2d(
+            scores[:, 0], scores[:, 1], bins=contour_plot_bins, density=True
         )
-
-    def _generate_grayscale_colors(self, n: int, start_color: str = "#b0b0b0") -> list[str]:
-        """
-        Generates a list of n colors in grayscale from light gray to black.
-
-        Parameters
-        ----------
-        n : int
-            The number of colors to generate.
-        start_color : str, optional
-            The color to start from. (default is '#b0b0b0')
-
-        Returns
-        -------
-        list
-            A list of n colors in hexadecimal format.
-        """
-        return _primitives.generate_grayscale_colors(n=n, start_color=start_color)
+        x_centers = (x_edges[:-1] + x_edges[1:]) / 2
+        y_centers = (y_edges[:-1] + y_edges[1:]) / 2
+        fig = go.Figure(
+            data=go.Contour(
+                z=histogram2d.T,
+                x=x_centers,
+                y=y_centers,
+                colorscale=contour_colorscale,
+            )
+        )
+        fig.update_layout(title=title, xaxis_title=x_label, yaxis_title=y_label)
+        return fig
 
     @torch.no_grad()
     def scale_transformations(
@@ -811,15 +1264,51 @@ class Plotter:
         go.Figure
             The Plotly Figure object for the plot.
         """
-        return _distributions.scale_transformations(
-            self,
-            input_latent_variable=input_latent_variable,
-            title=title,
-            x_label=x_label,
-            y_label=y_label,
-            color=color,
-            colorscale=colorscale,
-            input_theta_range=input_theta_range,
-            steps=steps,
-            fixed_thetas=fixed_thetas,
+        del colorscale  # retained in public signature for API compatibility
+        model_dim = self.model.latent_variables
+        if input_latent_variable > model_dim:
+            raise TypeError(
+                f"Cannot plot latent variable {input_latent_variable} with a {model_dim}-dimensional model."
+            )
+        if input_theta_range is not None and len(input_theta_range) != 2:
+            raise TypeError("input_theta_range needs to have a length of 2.")
+        if steps is None:
+            steps = 100
+
+        theta_grid = build_theta_grid(
+            self.model,
+            (input_latent_variable,),
+            input_theta_range,
+            None,
+            steps,
+            fixed_thetas,
+            [input_latent_variable - 1],
+            rescale=False,
         )
+
+        if self.model.scale:
+            transformed_theta = self.model.transform_theta(theta_grid)
+        else:
+            raise ValueError("No scale transformations available.")
+
+        original_vals = theta_grid[:, input_latent_variable - 1]
+        fig = go.Figure()
+        default_colors = px.colors.qualitative.Plotly
+        for i in range(model_dim):
+            trace_color = color if color is not None else default_colors[i % len(default_colors)]
+            fig.add_trace(
+                go.Scatter(
+                    x=original_vals.cpu().detach().numpy(),
+                    y=transformed_theta[:, i].cpu().detach().numpy(),
+                    mode="lines",
+                    name=f"Latent variable {i + 1}",
+                    line={"color": trace_color},
+                )
+            )
+        fig.update_layout(
+            title=title or "Scale Transformation(s)",
+            xaxis_title=x_label or "Original scale",
+            yaxis_title=y_label or "Transformed scale",
+            legend_title="Transformed latent variable",
+        )
+        return fig

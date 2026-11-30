@@ -46,7 +46,7 @@ The user-facing workflow is to construct a model, call `model.fit(train_data, al
 
 **Scales** (`irtorch/rescale/`): a `Scale` subclass (`Bit`, `Flow`, `RankCDF`, `Rotate`, `Reverse`, `LinkCommonItems`) implements `transform`, an optional `inverse`, and `jacobian`. Models keep a list in `model.scale`, and `transform_theta` / `theta_transform_jacobian` chain the list in order. Gradient and information methods take a `rescale` flag that applies the Jacobian chain.
 
-**Evaluator / Plotter** (`irtorch/evaluator/`, `irtorch/plotter/`): these are wrapper packages created lazily from the `model.evaluate` and `model.plot` properties. They hold a reference to the model and get fit state from `model.algorithm`. `Evaluator` delegates to `_density.py`, `_fit_statistics.py`, and `_local_dependence.py`; `Plotter` uses Plotly and delegates to `_primitives.py`, `_distributions.py`, `_items.py`, and `_surfaces.py`.
+**Evaluator / Plotter** (`irtorch/evaluator/`, `irtorch/plotter/`): these are wrapper packages created lazily from the `model.evaluate` and `model.plot` properties. They hold a reference to the model and get fit state from `model.algorithm`. `Evaluator` keeps its public evaluation metrics directly on the class and delegates latent-density fitting and trapezoidal integration grids to `_density.py`; `Plotter` uses Plotly, keeps its public plot methods on the class, and shares grid-building, validation, and 2D/3D Plotly primitives in `_primitives.py`.
 
 **Missing data**: responses are coded `0, 1, …`. Missing values may be `NaN` or `-1`. Use `_internal_utils.get_missing_mask` to detect them rather than checking for only one of the two. Imputation helpers live in `_internal_utils.py`.
 

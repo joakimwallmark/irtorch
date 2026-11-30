@@ -9,7 +9,7 @@ import plotly.graph_objects as go
 import torch
 
 if TYPE_CHECKING:
-    from irtorch.plotter.plotter import Plotter
+    from irtorch.models.base_irt_model import BaseIRTModel
 
 DEFAULT_COLORSCALE = "Greens"
 
@@ -51,8 +51,8 @@ def trim_monotonic_boundary(x: torch.Tensor, y: torch.Tensor) -> tuple[torch.Ten
     return x[start_idx:], y[start_idx:]
 
 
-def get_theta_grid_for_plotting(
-    plotter: Plotter,
+def build_theta_grid(
+    model: BaseIRTModel,
     latent_variables: tuple[int, ...],
     theta_range: tuple[float, float] | None,
     second_theta_range: tuple[float, float] | None,
@@ -62,15 +62,12 @@ def get_theta_grid_for_plotting(
     rescale: bool,
 ) -> torch.Tensor:
     """Construct a 1D or 2D theta evaluation grid for plotting."""
-    mask = torch.ones(plotter.model.latent_variables, dtype=torch.bool)
+    mask = torch.ones(model.latent_variables, dtype=torch.bool)
     mask[latent_indices] = False
-    invertible = bool(len(plotter.model.scale)) and all(
-        scale.invertible for scale in plotter.model.scale
-    )
-    algorithm = plotter.model.algorithm
+    invertible = bool(len(model.scale)) and all(scale.invertible for scale in model.scale)
+    algorithm = model.algorithm
     has_training_theta_scores = (
-        plotter.model is not None
-        and algorithm is not None
+        algorithm is not None
         and hasattr(algorithm, "training_theta_scores")
         and algorithm.training_theta_scores is not None
     )
@@ -82,7 +79,7 @@ def get_theta_grid_for_plotting(
         and algorithm.training_theta_scores is not None
     ):
         if use_transformed_train_theta:
-            theta_source = plotter.model.transform_theta(algorithm.training_theta_scores)
+            theta_source = model.transform_theta(algorithm.training_theta_scores)
         else:
             theta_source = algorithm.training_theta_scores
     else:
@@ -92,7 +89,7 @@ def get_theta_grid_for_plotting(
         if theta_source is not None:
             fixed_thetas = theta_source[:, mask].median(dim=0).values
         else:
-            fixed_thetas = torch.zeros(plotter.model.latent_variables)[mask]
+            fixed_thetas = torch.zeros(model.latent_variables)[mask]
 
     if theta_range is None:
         if theta_source is not None:
@@ -114,21 +111,25 @@ def get_theta_grid_for_plotting(
 
     latent_theta_1 = torch.linspace(theta_range[0], theta_range[1], steps=steps)
     if len(latent_indices) == 1:
-        theta_grid = latent_theta_1.unsqueeze(1).repeat(1, plotter.model.latent_variables)
+        theta_grid = latent_theta_1.unsqueeze(1).repeat(1, model.latent_variables)
         theta_grid[:, mask] = fixed_thetas
     else:
-        assert_second_range = second_theta_range if second_theta_range is not None else (-3.0, 3.0)
-        latent_theta_2 = torch.linspace(assert_second_range[0], assert_second_range[1], steps=steps)
+        resolved_second_range = (
+            second_theta_range if second_theta_range is not None else (-3.0, 3.0)
+        )
+        latent_theta_2 = torch.linspace(
+            resolved_second_range[0], resolved_second_range[1], steps=steps
+        )
         latent_theta_1, latent_theta_2 = torch.meshgrid(
             latent_theta_1, latent_theta_2, indexing="ij"
         )
-        theta_grid = torch.zeros(latent_theta_1.numel(), plotter.model.latent_variables)
+        theta_grid = torch.zeros(latent_theta_1.numel(), model.latent_variables)
         theta_grid[:, latent_indices[0]] = latent_theta_1.flatten()
         theta_grid[:, latent_indices[1]] = latent_theta_2.flatten()
         theta_grid[:, mask] = fixed_thetas
 
     if use_transformed_train_theta:
-        theta_grid = plotter.model.inverse_transform_theta(theta_grid)
+        theta_grid = model.inverse_transform_theta(theta_grid)
     return theta_grid
 
 

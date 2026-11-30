@@ -1,14 +1,16 @@
-import os
 import logging
-from importlib import resources
-import urllib.request
+import os
+import pickle
 import shutil
 import tempfile
-import pickle
-import torch
+import urllib.request
+from importlib import resources
+
 import pandas as pd
+import torch
 
 logger = logging.getLogger("irtorch")
+
 
 def swedish_national_mathematics_2() -> torch.Tensor:
     """
@@ -20,11 +22,15 @@ def swedish_national_mathematics_2() -> torch.Tensor:
         The loaded dataset.
     """
     try:
-        file_path = resources.files("irtorch") / "datasets" / "national_mathematics" / "mathematics_2.pt"
-        data = torch.load(file_path, weights_only=False)
+        file_path = (
+            resources.files("irtorch") / "datasets" / "national_mathematics" / "mathematics_2.pt"
+        )
+        with resources.as_file(file_path) as path:
+            data = torch.load(path, weights_only=False)
     except Exception as e:
         raise RuntimeError("Failed to load data") from e
     return data
+
 
 def swedish_national_mathematics_1() -> torch.Tensor:
     """
@@ -36,11 +42,15 @@ def swedish_national_mathematics_1() -> torch.Tensor:
         The loaded dataset.
     """
     try:
-        file_path = resources.files("irtorch") / "datasets" / "national_mathematics" / "mathematics_1.pt"
-        data = torch.load(file_path, weights_only=False)
+        file_path = (
+            resources.files("irtorch") / "datasets" / "national_mathematics" / "mathematics_1.pt"
+        )
+        with resources.as_file(file_path) as path:
+            data = torch.load(path, weights_only=False)
     except Exception as e:
         raise RuntimeError("Failed to load data") from e
     return data
+
 
 def swedish_sat_verbal() -> tuple[torch.Tensor, list[int]]:
     """
@@ -53,18 +63,24 @@ def swedish_sat_verbal() -> tuple[torch.Tensor, list[int]]:
     """
     try:
         file_path = resources.files("irtorch") / "datasets" / "swedish_sat" / "swesat22b_verb.pt"
-        data = torch.load(file_path, weights_only=False)
+        with resources.as_file(file_path) as path:
+            data = torch.load(path, weights_only=False)
     except Exception as e:
         raise RuntimeError("Failed to load data") from e
 
     try:
-        with resources.files("irtorch").joinpath("datasets/swedish_sat/swesat22b_verb_correct.txt").open("r", encoding="utf-8") as file:
-            correct_category = file.read().replace("\n", "")
-            correct_category = [int(char) - 1 for char in correct_category if char.isdigit()]
+        with (
+            resources.files("irtorch")
+            .joinpath("datasets/swedish_sat/swesat22b_verb_correct.txt")
+            .open("r", encoding="utf-8") as file
+        ):
+            raw_correct = file.read().replace("\n", "")
+            correct_category = [int(char) - 1 for char in raw_correct if char.isdigit()]
     except Exception as e:
         raise RuntimeError("Failed to load correct item responses") from e
 
     return data, correct_category
+
 
 def swedish_sat_quantitative() -> tuple[torch.Tensor, list[int]]:
     """
@@ -77,22 +93,28 @@ def swedish_sat_quantitative() -> tuple[torch.Tensor, list[int]]:
     """
     try:
         file_path = resources.files("irtorch") / "datasets" / "swedish_sat" / "swesat22b_quant.pt"
-        data = torch.load(file_path, weights_only=False)
+        with resources.as_file(file_path) as path:
+            data = torch.load(path, weights_only=False)
     except Exception as e:
         raise RuntimeError("Failed to load data") from e
 
     try:
-        with resources.files("irtorch").joinpath("datasets/swedish_sat/swesat22b_quant_correct.txt").open("r", encoding="utf-8") as file:
-            correct_category = file.read().replace("\n", "")
-            correct_category = [int(char) - 1 for char in correct_category if char.isdigit()]
+        with (
+            resources.files("irtorch")
+            .joinpath("datasets/swedish_sat/swesat22b_quant_correct.txt")
+            .open("r", encoding="utf-8") as file
+        ):
+            raw_correct = file.read().replace("\n", "")
+            correct_category = [int(char) - 1 for char in raw_correct if char.isdigit()]
     except Exception as e:
         raise RuntimeError("Failed to load correct item responses") from e
 
     return data, correct_category
 
+
 def swedish_sat() -> tuple[torch.Tensor, list[int]]:
     """
-    Load a sample from Swedish SAT dataset and the correct item responses. The correct item responses start from one, and thus a 1 corresponds to a response of 0 in the data. The first 80 items are from the quantitative test, and the last 80 items are from the verbal test. 
+    Load a sample from Swedish SAT dataset and the correct item responses. The correct item responses start from one, and thus a 1 corresponds to a response of 0 in the data. The first 80 items are from the quantitative test, and the last 80 items are from the verbal test.
 
     Returns
     -------
@@ -107,9 +129,10 @@ def swedish_sat() -> tuple[torch.Tensor, list[int]]:
 
     return data, correct_category
 
+
 def swedish_sat_binary() -> torch.Tensor:
     """
-    Load a sample from Swedish SAT dataset coded as incorrect/correct. 
+    Load a sample from Swedish SAT dataset coded as incorrect/correct.
     The first 80 items are from the quantitative part of the test. The last 80 items are from the verbal part.
 
     Returns
@@ -128,18 +151,19 @@ def swedish_sat_binary() -> torch.Tensor:
 
     return binary_data
 
-def big_five() -> torch.Tensor:
+
+def big_five() -> tuple[torch.Tensor, pd.DataFrame, list[str]]:
     """
     Download and preprocess the Big Five personality dataset. Note that loading this dataset can be a bit slow due to the size of the dataset and the fact that it is downloaded from https://openpsychometrics.org/_rawdata/IPIP-FFM-data-8Nov2018.zip.
     The dataset is cached in the user's home directory to speed up subsequent calls.
-    
-    The Big Five personality traits, also known as the Five-Factor Model or the OCEAN model, are designed to assess personality traits. 
-    An online Big Five personality test is available at [Open Psychometrics](https://openpsychometrics.org/tests/IPIP-BFFM/). 
+
+    The Big Five personality traits, also known as the Five-Factor Model or the OCEAN model, are designed to assess personality traits.
+    An online Big Five personality test is available at [Open Psychometrics](https://openpsychometrics.org/tests/IPIP-BFFM/).
     The test consists of 50 items on which the test taker rates how well each item describes them on a five-point scale.
     It contains data from between 2016 and 2018.
 
     Aside from the item responses, aditional features included in the dataset are:
-    
+
     - **race**: Chosen from a drop-down menu.
         - 1 = Mixed Race
         - 2 = Arctic (Siberian, Eskimo)
@@ -177,7 +201,7 @@ def big_five() -> torch.Tensor:
 
     - **country**: The participant's technical location. ISO country code.
 
-    - **source**: How the participant came to the test. Based on HTTP Referer. 
+    - **source**: How the participant came to the test. Based on HTTP Referer.
         - 1 = From another page on the test website
         - 2 = from google
         - 3 = from facebook
@@ -196,14 +220,14 @@ def big_five() -> torch.Tensor:
     Notes
     -----
     The returned dataset was preprocessed in the following way to directly support the package:
-    
+
     >>> import os
     >>> import urllib.request
     >>> import shutil
     >>> import tempfile
     >>> import torch
     >>> import pandas as pd
-    >>> 
+    >>>
     >>> data_url = "https://openpsychometrics.org/_rawdata/IPIP-FFM-data-8Nov2018.zip"
     >>> with tempfile.TemporaryDirectory() as tmpdirname:
     >>>     zip_filepath = os.path.join(tmpdirname, "big_five.zip")
@@ -212,7 +236,7 @@ def big_five() -> torch.Tensor:
     >>>     urllib.request.urlretrieve(data_url, zip_filepath)
     >>>     shutil.unpack_archive(zip_filepath, tmpdirname)
     >>>     original_data = pd.read_csv(filepath, sep="\t", header=0)
-    >>> 
+    >>>
     >>> data = original_data.copy()
     >>> data.iloc[:, 50:100] = data.iloc[:, 50:100] / 1000 # time in seconds
     >>> # drop anyone with negative or really long response times (5min+).
@@ -250,29 +274,51 @@ def big_five() -> torch.Tensor:
             original_data = pd.read_csv(filepath, sep="\t", header=0)
 
         data = original_data.copy()
-        data.iloc[:, 50:100] = data.iloc[:, 50:100] / 1000 # time in seconds
+        data.iloc[:, 50:100] = data.iloc[:, 50:100] / 1000  # time in seconds
         # drop anyone with negative or really long response times (5min+).
-        keep = ((data.iloc[:, 50:100] < 0).sum(axis=1) == 0) & ((data.iloc[:, 50:100] > 300).sum(axis=1) == 0)
+        keep = ((data.iloc[:, 50:100] < 0).sum(axis=1) == 0) & (
+            (data.iloc[:, 50:100] > 300).sum(axis=1) == 0
+        )
         data = data[keep]
-        data = data[data["IPC"] == 1] # Drop multiple submissions from same IP address.
-        data = data.iloc[:, :50] # keep only response columns
-        data = data.dropna() # Drop people with NaN values.
-        data = data[data.sum(axis=1) > 0] # Drop people with all missing responses (0 is missing).
-        data = data.mask(data == 0, float("nan")) # encode missing as nan
+        data = data[data["IPC"] == 1]  # Drop multiple submissions from same IP address.
+        data = data.iloc[:, :50]  # keep only response columns
+        data = data.dropna()  # Drop people with NaN values.
+        data = data[data.sum(axis=1) > 0]  # Drop people with all missing responses (0 is missing).
+        data = data.mask(data == 0, float("nan"))  # encode missing as nan
         # Reverse-code reverse-coded items.
         reverse_items = [
-            "EXT2", "EXT4", "EXT6", "EXT8", "EXT10", "AGR1", "AGR3", "AGR5", "AGR7",
-            "CSN2", "CSN4", "CSN6", "CSN8", "EST2", "EST4", "OPN2", "OPN4", "OPN6"
+            "EXT2",
+            "EXT4",
+            "EXT6",
+            "EXT8",
+            "EXT10",
+            "AGR1",
+            "AGR3",
+            "AGR5",
+            "AGR7",
+            "CSN2",
+            "CSN4",
+            "CSN6",
+            "CSN8",
+            "EST2",
+            "EST4",
+            "OPN2",
+            "OPN4",
+            "OPN6",
         ]
         data[reverse_items] = ((1 - data[reverse_items] / 5) * 5 + 1).mask(lambda col: col == 6, 0)
-        data = data - 1 # code first option as 0, second as 1, etc.
+        data = data - 1  # code first option as 0, second as 1, etc.
         torch_data = torch.tensor(data.to_numpy(), dtype=torch.float32)
         # Save preprocessed data to cache
         with open(processed_data_path, "wb") as f:
             pickle.dump((torch_data, original_data), f)
 
     try:
-        with resources.files("irtorch").joinpath("datasets/big_five/items.txt").open("r", encoding="utf-8") as file:
+        with (
+            resources.files("irtorch")
+            .joinpath("datasets/big_five/items.txt")
+            .open("r", encoding="utf-8") as file
+        ):
             items = [line.strip() for line in file.readlines() if line.strip()]
     except Exception as e:
         raise RuntimeError("Failed to load items.") from e

@@ -1,6 +1,9 @@
 import torch
-from irtorch.models import BaseIRTModel
+
+from irtorch.models._validation import validate_item_theta_relationships
+from irtorch.models.base_irt_model import BaseIRTModel
 from irtorch.torch_modules import BSplineBasisFunction
+
 
 class SurprisalSpline(BaseIRTModel):
     r"""
@@ -54,52 +57,57 @@ class SurprisalSpline(BaseIRTModel):
     >>> model = SurprisalSpline(data)
     >>> model.fit(train_data=data, algorithm=MML())
     """
+
     def __init__(
         self,
-        data: torch.Tensor = None,
+        data: torch.Tensor | None = None,
         latent_variables: int = 1,
-        item_categories: list[int] = None,
-        item_theta_relationships: torch.Tensor = None,
-        knots: list[float] = None,
+        item_categories: list[int] | None = None,
+        item_theta_relationships: torch.Tensor | None = None,
+        knots: list[float] | None = None,
         degree: int = 3,
     ):
         if item_categories is None:
             if data is None:
-                raise ValueError("Either item_categories or data must be provided to initialize the model.")
+                raise ValueError(
+                    "Either item_categories or data must be provided to initialize the model."
+                )
             # replace nan with -inf to get max
-            item_categories = (torch.where(~data.isnan(), data, torch.tensor(float('-inf'))).max(dim=0).values + 1).int().tolist()
+            item_categories = (
+                (
+                    torch.where(~data.isnan(), data, torch.tensor(float("-inf"))).max(dim=0).values
+                    + 1
+                )
+                .int()
+                .tolist()
+            )
 
         super().__init__(latent_variables=latent_variables, item_categories=item_categories)
-        if item_theta_relationships is None:
-            item_theta_relationships = torch.tensor([[True] * latent_variables] * self.items, dtype=torch.bool)
-        else:
-            if item_theta_relationships.shape != (len(item_categories), latent_variables):
-                raise ValueError(
-                    f"item_theta_relationshipsions must have shape ({len(item_categories)}, {latent_variables})."
-                )
-            assert(item_theta_relationships.dtype == torch.bool), "item_theta_relationshipsions must be boolean type."
-            assert(torch.all(item_theta_relationships.sum(dim=1) > 0)), "all items must have a relationship with a least one latent variable."
+        item_theta_relationships = validate_item_theta_relationships(
+            item_theta_relationships, self.items, latent_variables
+        )
 
-        if knots is None:
-            knots = torch.tensor([-1.7, -0.7, 0, 0.7, 1.7])
-        else:
-            knots = torch.tensor(knots)
+        knots_tensor = (
+            torch.tensor([-1.7, -0.7, 0, 0.7, 1.7]) if knots is None else torch.tensor(knots)
+        )
 
         self.basis = None
-        knots = knots.sigmoid()
-        knots = torch.cat((torch.zeros(degree+1), knots, torch.ones(degree+1)))
-        self.register_buffer('knots', knots)
-        self.n_bases = len(knots) - degree - 1
+        knots_tensor = knots_tensor.sigmoid()
+        knots_tensor = torch.cat((torch.zeros(degree + 1), knots_tensor, torch.ones(degree + 1)))
+        self.knots: torch.Tensor
+        self.register_buffer("knots", knots_tensor)
+        self.n_bases = len(knots_tensor) - degree - 1
         self.degree = degree
         # (lv, n_bases, items, max(item_categories)-1) with True where splines are supposed to be
         spline_mask = item_theta_relationships.T.reshape(self.latent_variables, 1, -1, 1)
-        spline_mask = spline_mask.repeat(1, self.n_bases, 1, max(item_categories)-1)
+        spline_mask = spline_mask.repeat(1, self.n_bases, 1, max(item_categories) - 1)
         # remove entries for items with fewer responses
         for item, item_cat in enumerate(item_categories):
-            spline_mask[:, :, item, :(max(item_categories)-item_cat)] = False
+            spline_mask[:, :, item, : (max(item_categories) - item_cat)] = False
 
-        self.register_buffer('spline_mask', spline_mask)
-        self.coefficients = torch.nn.Parameter(torch.full((spline_mask.sum(), ), -2.5))
+        self.spline_mask: torch.Tensor
+        self.register_buffer("spline_mask", spline_mask)
+        self.coefficients = torch.nn.Parameter(torch.full((int(spline_mask.sum().item()),), -2.5))
 
     def forward(self, theta: torch.Tensor) -> torch.Tensor:
         r"""
@@ -115,25 +123,33 @@ class SurprisalSpline(BaseIRTModel):
         output : torch.Tensor
             3D tensor of response probabilities with dimensions (respondents, items, item categories)
         """
-        if self.basis is not None: # use precomputed basis if available
+        if self.basis is not None:  # use precomputed basis if available
             basis = self.basis
         else:
             rescaled_theta = theta.sigmoid()
             basis = BSplineBasisFunction.apply(rescaled_theta.T.flatten(), self.knots, self.degree)
             basis = basis.view(self.latent_variables, -1, self.n_bases)  # (lv, batch, basis)
 
-        all_coef = torch.zeros(self.latent_variables, self.n_bases, self.items, max(self.item_categories)-1, device=theta.device)
+        all_coef = torch.zeros(
+            self.latent_variables,
+            self.n_bases,
+            self.items,
+            max(self.item_categories) - 1,
+            device=theta.device,
+        )
         # (lv, basis, items, max(item_categories)-1)
         all_coef[self.spline_mask] = torch.nn.functional.softplus(self.coefficients)
         all_coef = all_coef.cumsum(dim=1)
 
-        surp = torch.einsum('...pb,...bic->...pic', basis, all_coef) # (lv, batch, items, max(item_categories)-1)
-        surprisal = surp.sum(dim=0) # (batch, items, max(item_categories)-1)
+        surp = torch.einsum(
+            "...pb,...bic->...pic", basis, all_coef
+        )  # (lv, batch, items, max(item_categories)-1)
+        surprisal = surp.sum(dim=0)  # (batch, items, max(item_categories)-1)
 
         ones = torch.ones(*surprisal.shape[:-1], 1, device=theta.device)
-        a = torch.cat((ones, 1/surprisal.cumsum(dim=-1).exp()), dim=-1)
-        b = torch.cat((1-1/surprisal.exp(), ones), dim=-1)
-        probabilities = a*b
+        a = torch.cat((ones, 1 / surprisal.cumsum(dim=-1).exp()), dim=-1)
+        b = torch.cat((1 - 1 / surprisal.exp(), ones), dim=-1)
+        probabilities = a * b
         return torch.flip(probabilities, dims=[-1])
 
     def probabilities_from_output(self, output: torch.Tensor) -> torch.Tensor:
@@ -157,7 +173,7 @@ class SurprisalSpline(BaseIRTModel):
         self,
         data: torch.Tensor,
         output: torch.Tensor,
-        missing_mask: torch.Tensor = None,
+        missing_mask: torch.Tensor | None = None,
         loss_reduction: str = "sum",
     ) -> torch.Tensor:
         """
@@ -193,7 +209,7 @@ class SurprisalSpline(BaseIRTModel):
             return ll.sum()
         if loss_reduction == "none":
             if missing_mask is not None:
-                ll_masked = torch.full((respondents, ), torch.nan, device= ll.device)
+                ll_masked = torch.full((respondents,), torch.nan, device=ll.device)
                 ll_masked[~missing_mask] = ll
                 return ll_masked
             return ll

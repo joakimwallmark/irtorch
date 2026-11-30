@@ -1,9 +1,11 @@
-import pytest
 from unittest.mock import patch
+
+import pytest
 import torch
+
 from irtorch.estimation_algorithms import AE
-from irtorch.models import MonotoneNN, BaseIRTModel, GeneralizedPartialCredit
 from irtorch.estimation_algorithms.encoders import StandardEncoder
+from irtorch.models import BaseIRTModel, GeneralizedPartialCredit, MonotoneNN
 
 
 # The @pytest.fixture decorator is used to create fixture methods.
@@ -14,8 +16,7 @@ class TestAE:
     @pytest.fixture()
     def irt_model(self, latent_variables, item_categories):
         model = GeneralizedPartialCredit(
-            latent_variables = latent_variables,
-            item_categories = item_categories
+            latent_variables=latent_variables, item_categories=item_categories
         )
         return model
 
@@ -30,7 +31,7 @@ class TestAE:
         algorithm.encoder = StandardEncoder(
             input_dim=len(item_categories),
             latent_variables=latent_variables,
-            hidden_dim=[2 * sum(irt_model.item_categories)]
+            hidden_dim=[2 * sum(irt_model.item_categories)],
         )
 
         return algorithm
@@ -41,14 +42,16 @@ class TestAE:
 
     def test__train_step(self, algorithm: AE, irt_model: BaseIRTModel):
         algorithm.optimizer = torch.optim.Adam(
-            list(algorithm.encoder.parameters()) + list(irt_model.parameters()), lr=0.1, amsgrad=True
+            list(algorithm.encoder.parameters()) + list(irt_model.parameters()),
+            lr=0.1,
+            amsgrad=True,
         )
         first_loss = float("inf")
         for epoch in range(5):
             loss = algorithm._train_step(irt_model, epoch)
             if first_loss == float("inf"):
                 first_loss = loss
-        
+
         assert loss <= first_loss, "Loss should decrease"
 
     def test_fit(self, algorithm: AE, irt_model: BaseIRTModel, test_data):
@@ -56,11 +59,7 @@ class TestAE:
         with patch.object(
             algorithm, "_train_step", return_value=torch.tensor(0.5)
         ) as mocked_train_step:
-            algorithm.fit(
-                model=irt_model,
-                train_data=test_data[0:100],
-                max_epochs=5
-            )
+            algorithm.fit(model=irt_model, train_data=test_data[0:100], max_epochs=5)
 
             # Check if inner functions are called
             assert mocked_train_step.call_count == 5

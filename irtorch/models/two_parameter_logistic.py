@@ -1,7 +1,10 @@
 import pandas as pd
 import torch
 from torch import nn
+
+from irtorch.models._validation import validate_item_theta_relationships
 from irtorch.models.base_irt_model import BaseIRTModel
+
 
 class TwoParameterLogistic(BaseIRTModel):
     r"""
@@ -46,31 +49,26 @@ class TwoParameterLogistic(BaseIRTModel):
     >>> model = TwoParameterLogistic(items=80)
     >>> model.fit(train_data=data, algorithm=MML())
     """
+
     def __init__(
         self,
-        data: torch.Tensor = None,
+        data: torch.Tensor | None = None,
         latent_variables: int = 1,
-        items: int = None,
-        item_theta_relationships: torch.Tensor = None
+        items: int | None = None,
+        item_theta_relationships: torch.Tensor | None = None,
     ):
-        if items is None and data is None:
-            raise ValueError("Either items or data must be provided to initialize the model.")
         if data is not None:
             items = data.size(1)
+        elif items is None:
+            raise ValueError("Either items or data must be provided to initialize the model.")
 
-        super().__init__(latent_variables=latent_variables, item_categories = [2] * items)
-        if item_theta_relationships is not None:
-            if item_theta_relationships.shape != (items, latent_variables):
-                raise ValueError(
-                    f"item_theta_relationships must have shape ({items}, {latent_variables})."
-                )
-            assert(item_theta_relationships.dtype == torch.bool), "item_theta_relationships must be boolean type."
-            assert(torch.all(item_theta_relationships.sum(dim=1) > 0)), "all items must have a relationship with a least one latent variable."
-        else:
-            item_theta_relationships = torch.ones(items, latent_variables, dtype=torch.bool)
+        super().__init__(latent_variables=latent_variables, item_categories=[2] * items)
+        item_theta_relationships = validate_item_theta_relationships(
+            item_theta_relationships, self.items, latent_variables
+        )
 
         self.output_size = self.items * 2
-        self.weight_param = nn.Parameter(torch.zeros(item_theta_relationships.sum().int()))
+        self.weight_param = nn.Parameter(torch.zeros(int(item_theta_relationships.sum().item())))
         self.bias_param = nn.Parameter(torch.zeros(self.items))
 
         first_category = torch.zeros(self.items, 2)
@@ -78,6 +76,9 @@ class TwoParameterLogistic(BaseIRTModel):
         first_category = first_category.reshape(-1)
 
         free_bias = 1 - first_category
+        self.free_weights: torch.Tensor
+        self.free_bias: torch.Tensor
+        self.first_category: torch.Tensor
         self.register_buffer("free_weights", item_theta_relationships.bool())
         self.register_buffer("free_bias", free_bias.bool())
         self.register_buffer("first_category", first_category.bool())
@@ -106,14 +107,16 @@ class TwoParameterLogistic(BaseIRTModel):
 
         weights = torch.zeros(self.items, self.latent_variables, device=theta.device)
         weights[self.free_weights] = self.weight_param
-        weighted_theta = torch.matmul(theta, weights.T).repeat_interleave(self.max_item_responses, dim=1)
+        weighted_theta = torch.matmul(theta, weights.T).repeat_interleave(
+            self.max_item_responses, dim=1
+        )
 
         output = weighted_theta + bias
         output[:, self.first_category] = 0
 
         return output
 
-    def item_parameters(self, irt_format = False) -> pd.DataFrame:
+    def item_parameters(self, irt_format=False) -> pd.DataFrame:
         """
         Get the item parameters for a fitted model.
 
@@ -130,15 +133,14 @@ class TwoParameterLogistic(BaseIRTModel):
         if irt_format and self.latent_variables > 1:
             raise ValueError("IRT format is only available for unidimensional models.")
 
-        biases = self.bias_param
-        biases = biases.reshape(-1, 1)
+        biases = self.bias_param.reshape(-1, 1)
         weights = torch.zeros(self.items, self.latent_variables)
         weights[self.free_weights] = self.weight_param
 
         weights_df = pd.DataFrame(weights.detach().numpy())
-        weights_df.columns = [f"a{i+1}" for i in range(weights.shape[1])]
+        weights_df.columns = [f"a{i + 1}" for i in range(weights.shape[1])]
         if irt_format:
-            biases_df = pd.DataFrame(-(biases/weights).detach().numpy())
+            biases_df = pd.DataFrame(-(biases / weights).detach().numpy())
             biases_df.columns = ["b"]
         else:
             biases_df = pd.DataFrame(biases.detach().numpy())
@@ -149,7 +151,7 @@ class TwoParameterLogistic(BaseIRTModel):
         return parameters
 
     @torch.no_grad()
-    def item_theta_relationship_directions(self, theta:torch.Tensor = None) -> torch.Tensor:
+    def item_theta_relationship_directions(self, theta: torch.Tensor | None = None) -> torch.Tensor:
         """
         Get the relationship directions between each item and latent variable for a fitted model.
 

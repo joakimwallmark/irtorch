@@ -1,7 +1,8 @@
 import pytest
 import torch
+
+from irtorch.estimation_algorithms import AE, JML, MML, VAE
 from irtorch.models import GeneralizedPartialCredit
-from irtorch.estimation_algorithms import MML, AE, VAE, JML
 
 # Models are CPU-resident: algorithms move them to `device` for computation and back afterwards.
 FIT_KWARGS = {
@@ -22,7 +23,9 @@ def test_fit_and_score_on_device(algorithm, device, test_data, item_categories):
     assert all(torch.isfinite(param).all() for param in model.parameters())
 
     for theta_estimation in ["ML", "MAP"]:
-        theta = model.latent_scores(test_data[:10], theta_estimation=theta_estimation, device=device)
+        theta = model.latent_scores(
+            test_data[:10], theta_estimation=theta_estimation, device=device
+        )
         assert theta.shape == (10, 1)
         assert theta.device.type == "cpu"
         assert torch.isfinite(theta).all()

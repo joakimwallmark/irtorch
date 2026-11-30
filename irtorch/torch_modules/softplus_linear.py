@@ -1,21 +1,23 @@
 import torch
-from torch import nn
 import torch.nn.functional as F
+from torch import nn
+
 
 class SoftplusLinear(nn.Module):
     """
     A linear layer with positive weights ensured using the softplus function. Should be more stable than squaring and maintains gradients in contrast to clipping/abs.
     """
+
     def __init__(
-            self,
-            in_features,
-            out_features,
-            separate_inputs: torch.Tensor=None,
-            separate_outputs: torch.Tensor=None,
-            zero_inputs: torch.Tensor=None,
-            zero_outputs: torch.Tensor=None,
-            softplus: bool=True
-        ):
+        self,
+        in_features,
+        out_features,
+        separate_inputs: torch.Tensor | None = None,
+        separate_outputs: torch.Tensor | None = None,
+        zero_inputs: torch.Tensor | None = None,
+        zero_outputs: torch.Tensor | None = None,
+        softplus: bool = True,
+    ):
         """
         Parameters
         ----------
@@ -24,12 +26,12 @@ class SoftplusLinear(nn.Module):
         out_features : int
             Number of output features.
         separate_inputs : torch.Tensor, optional
-            A tensor with integers summing up to in_features that determines if the inputs should be separated into multiple groups. 
+            A tensor with integers summing up to in_features that determines if the inputs should be separated into multiple groups.
             If specified, the layer will have multiple groups of inputs/outputs with separate weights. (Default: None)
         separate_outputs : torch.Tensor, optional
             Only when separate inputs is specified. A tensor with integers summing up to out_features.
             Has to have the same number of groups as separate_inputs.
-            If specified, the layer will have multiple groups of inputs/outputs with separate weights. 
+            If specified, the layer will have multiple groups of inputs/outputs with separate weights.
             (Default: None)
         zero_inputs : torch.Tensor, optional
             A boolean tensor of shape (in_features,) that determines for which inputs weights should be trained. Mostly relevant when training polytomous IRT models for which each response category has a separate network. (Default: None)
@@ -49,33 +51,39 @@ class SoftplusLinear(nn.Module):
             if separate_outputs is None:
                 # Split out_features into the input groups as evenly as possible
                 quotient, remainder = divmod(out_features, separate_inputs.shape[0])
-                groups = [quotient + 1] * remainder + [quotient] * (separate_inputs.shape[0] - remainder)
+                groups = [quotient + 1] * remainder + [quotient] * (
+                    separate_inputs.shape[0] - remainder
+                )
                 separate_outputs = torch.tensor(groups)
             if separate_outputs.sum() != out_features:
                 raise ValueError("separate_outputs must sum to out_features")
         elif separate_outputs is not None:
             raise ValueError("separate_outputs must be None if separate_inputs is None")
-        
+
         self.in_features = in_features
         self.out_features = out_features
         self.softplus = softplus
         self.zero_inputs = zero_inputs
         self.zero_outputs = zero_outputs
-        
+
         if separate_inputs is not None:
-            free_weight = self.separate_weights(in_features, out_features, separate_inputs, separate_outputs)
+            free_weight = self.separate_weights(
+                in_features, out_features, separate_inputs, separate_outputs
+            )
         else:
             free_weight = torch.full((out_features, in_features), True)
 
         free_weight[zero_outputs.bool()] = False
         free_weight[:, zero_inputs.bool()] = False
+        self.free_bias: torch.Tensor
+        self.free_weight: torch.Tensor
         self.register_buffer("free_bias", (1 - zero_outputs).bool())
         self.register_buffer("free_weight", free_weight)
 
         # These are learnable parameters representing the raw weights of the layer.
         # The actual weights used in the layer's operations are the softplus of these raw weights.
-        self.raw_weight_param = nn.Parameter(torch.empty(self.free_weight.sum()))
-        self.bias_param = nn.Parameter(torch.empty(self.free_bias.sum()))
+        self.raw_weight_param = nn.Parameter(torch.empty(int(self.free_weight.sum().item())))
+        self.bias_param = nn.Parameter(torch.empty(int(self.free_bias.sum().item())))
 
         self.reset_parameters()
 
@@ -86,11 +94,16 @@ class SoftplusLinear(nn.Module):
         input_indices = torch.cumsum(separate_inputs, dim=0) - separate_inputs
         output_indices = torch.cumsum(separate_outputs, dim=0) - separate_outputs
 
-        for input_group_size, output_group_size, input_idx, output_idx in zip(separate_inputs, separate_outputs, input_indices, output_indices):
-            free_weights[output_idx:output_idx+output_group_size, input_idx:input_idx+input_group_size] = True
+        for input_group_size, output_group_size, input_idx, output_idx in zip(
+            separate_inputs, separate_outputs, input_indices, output_indices, strict=True
+        ):
+            free_weights[
+                output_idx : output_idx + output_group_size,
+                input_idx : input_idx + input_group_size,
+            ] = True
 
         return free_weights
-        
+
     def reset_parameters(self):
         """
         Reset the parameters of the layer.

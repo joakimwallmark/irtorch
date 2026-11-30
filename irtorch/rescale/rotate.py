@@ -1,22 +1,26 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING
+
 import logging
-from factor_analyzer import Rotator
+from typing import TYPE_CHECKING
+
 import torch
-from irtorch.rescale import Scale
+from factor_analyzer import Rotator
+
+from irtorch.rescale.scale import Scale
 
 if TYPE_CHECKING:
     from irtorch.models.base_irt_model import BaseIRTModel
 
 logger = logging.getLogger("irtorch")
 
+
 class Rotate(Scale):
     """
     Rotates the latent variables to improve interpretability. Utilizes the `factor_analyzer <https://pypi.org/project/factor-analyzer/>`_ package for rotations.
-    
+
     If the model has already been rescaled using :meth:`irtorch.rescale` the rotation is applied to the rescaled latent variables.
     If you do not want this, use :meth:`irtorch.models.BaseIRTModel.detach_rescale` before applying the rotation.
-    
+
     Parameters
     ----------
     model : BaseIRTModel
@@ -35,6 +39,7 @@ class Rotate(Scale):
     **kwargs
         Additional keyword arguments used for theta estimation. Refer to :meth:`irtorch.models.BaseIRTModel.latent_scores` for additional details.
     """
+
     def __init__(
         self,
         model: BaseIRTModel,
@@ -43,22 +48,31 @@ class Rotate(Scale):
         loadings: torch.Tensor | None = None,
         rotation_method: str = "promax",
         rotation_matrix: torch.Tensor | None = None,
-        **kwargs
+        **kwargs,
     ):
         super().__init__(invertible=True)
         if rotation_matrix is None:
             if loadings is None:
                 if theta is None:
                     if data is None:
-                        raise ValueError("data, theta, loadings or a rotation matrix must be provided for rotation.")
-                    theta = model.latent_scores(data, rescale=True ,**kwargs)
+                        raise ValueError(
+                            "data, theta, loadings or a rotation matrix must be provided for rotation."
+                        )
+                    theta = model.latent_scores(data, rescale=True, **kwargs)
                 loadings = model.expected_item_score_gradients(theta).mean(dim=0)
-            rotator = Rotator(method = rotation_method)
-            self.rot_loadings = torch.from_numpy(rotator.fit_transform(loadings.cpu().numpy())).float()
+            rotator = Rotator(method=rotation_method)
+            self.rot_loadings = torch.from_numpy(
+                rotator.fit_transform(loadings.cpu().numpy())
+            ).float()
             self.rotation_matrix = torch.tensor(rotator.rotation_, dtype=torch.float)
         else:
-            if rotation_matrix.shape[0] != model.latent_variables or rotation_matrix.shape[1] != model.latent_variables:
-                raise ValueError("The rotation matrix must have the same dimensions as the number of latent variables.")
+            if (
+                rotation_matrix.shape[0] != model.latent_variables
+                or rotation_matrix.shape[1] != model.latent_variables
+            ):
+                raise ValueError(
+                    "The rotation matrix must have the same dimensions as the number of latent variables."
+                )
             self.rotation_matrix = rotation_matrix
 
         self.inverse_rotation_matrix = torch.inverse(self.rotation_matrix)
@@ -88,14 +102,12 @@ class Rotate(Scale):
         torch.Tensor
             A 2D tensor containing theta scores on the the original scale.
         """
-        unrotated_theta = torch.matmul(transformed_theta, self.inverse_rotation_matrix.to(transformed_theta.device))
+        unrotated_theta = torch.matmul(
+            transformed_theta, self.inverse_rotation_matrix.to(transformed_theta.device)
+        )
         return unrotated_theta
 
-
-    def jacobian(
-        self,
-        theta: torch.Tensor
-    ) -> torch.Tensor:
+    def jacobian(self, theta: torch.Tensor) -> torch.Tensor:
         r"""
         Computes the gradients of rotated scores for each :math:`j` with respect to the original theta scores.
 
@@ -109,5 +121,7 @@ class Rotate(Scale):
         torch.Tensor
             A torch tensor with the gradients for each theta score. Dimensions are (theta rows, latent variables, latent variables) where the last two are the jacobians.
         """
-        jacobians = self.rotation_matrix.T.to(theta.device).unsqueeze(0).repeat(theta.shape[0], 1, 1)
+        jacobians = (
+            self.rotation_matrix.T.to(theta.device).unsqueeze(0).repeat(theta.shape[0], 1, 1)
+        )
         return jacobians

@@ -1,11 +1,13 @@
 import torch
-from torch import nn
 import torch.nn.functional as F
+from torch import nn
+
 from irtorch.models.base_irt_model import BaseIRTModel
+
 
 class ModelMix(BaseIRTModel):
     r"""
-    A mix of models tied together by a single set of latent variables. 
+    A mix of models tied together by a single set of latent variables.
     This allows for a mix of different IRT models to be used when items have different types or some items don't fit a single model.
     Note that the items in the test data must be ordered in the same way as the models are ordered in the list.
 
@@ -18,7 +20,7 @@ class ModelMix(BaseIRTModel):
     --------
     Example of fitting a mix of Generalized Partial Credit (GPC) and Monotone Neural Network (MNN) models to the Swedish National Mathematics 2 dataset.
     The GPC model is used for the first 14 items and MNN for the last 14 items.
-    
+
     >>> from irtorch.models import GeneralizedPartialCredit, MonotoneNN, ModelMix
     >>> from irtorch.estimation_algorithms import MML
     >>> from irtorch.load_dataset import swedish_national_mathematics_2
@@ -28,21 +30,24 @@ class ModelMix(BaseIRTModel):
     >>> mix_model = ModelMix([gpc, mnn])
     >>> mix_model.fit(train_data=data_math, algorithm=MML())
     """
+
     def __init__(
         self,
         models: list[BaseIRTModel],
     ):
         item_categories = [item for model in models for item in model.item_categories]
         latent_variables = [model.latent_variables for model in models]
-        if not all([latent_variables[0] == latent_variables[i] for i in range(1, len(latent_variables))]):
+        if not all(
+            latent_variables[0] == latent_variables[i] for i in range(1, len(latent_variables))
+        ):
             raise ValueError("All models must have the same number of latent variables.")
 
-        super().__init__(
-            latent_variables=latent_variables[0],
-            item_categories = item_categories
-        )
+        super().__init__(latent_variables=latent_variables[0], item_categories=item_categories)
         # register each model as a submodule
         self.models = nn.ModuleList(models)
+
+    def _submodels(self) -> list[BaseIRTModel]:
+        return [m for m in self.models if isinstance(m, BaseIRTModel)]
 
     def forward(self, theta: torch.Tensor) -> torch.Tensor:
         """
@@ -51,14 +56,14 @@ class ModelMix(BaseIRTModel):
         Parameters
         ----------
         theta : torch.Tensor
-            2D tensor with latent variables. Rows are respondents and latent variables are columns. 
+            2D tensor with latent variables. Rows are respondents and latent variables are columns.
 
         Returns
         -------
         output : torch.Tensor
             2D tensor. Rows are respondents and columns are item category logits.
         """
-        outputs = [model(theta) for model in self.models]
+        outputs = [model(theta) for model in self._submodels()]
         concatenated_output = torch.cat(outputs, dim=1)
         return concatenated_output
 
@@ -76,21 +81,23 @@ class ModelMix(BaseIRTModel):
         torch.Tensor
             3D tensor with dimensions (respondents, items, item categories)
         """
+        submodels = self._submodels()
         outputs = torch.split(
-            output,
-            [model.max_item_responses * model.items for model in self.models],
-            dim=1
+            output, [model.max_item_responses * model.items for model in submodels], dim=1
         )
-        probabilities = [model.probabilities_from_output(output_part) for model, output_part in zip(self.models, outputs)]
+        probabilities = [
+            model.probabilities_from_output(output_part)
+            for model, output_part in zip(submodels, outputs, strict=True)
+        ]
         return self._pad_and_concat(probabilities, dim=1, pad_dim=2)
 
     def _pad_and_concat(self, tensors, dim, pad_dim):
         # Calculate the maximum size along the pad dimension
         max_size = max(tensor.size(pad_dim) for tensor in tensors)
-        
+
         # Create a list to store padded tensors
         padded_tensors = []
-        
+
         # Iterate over the tensors and pad them to the maximum size
         for tensor in tensors:
             pad_size = max_size - tensor.size(pad_dim)
@@ -99,7 +106,7 @@ class ModelMix(BaseIRTModel):
                 pad[-(2 * pad_dim + 1)] = pad_size
                 tensor = F.pad(tensor, pad)
             padded_tensors.append(tensor)
-        
+
         # Concatenate the padded tensors along the specified dimension
         return torch.cat(padded_tensors, dim=dim)
 
@@ -107,7 +114,7 @@ class ModelMix(BaseIRTModel):
         self,
         data: torch.Tensor,
         output: torch.Tensor,
-        missing_mask: torch.Tensor = None,
+        missing_mask: torch.Tensor | None = None,
         loss_reduction: str = "sum",
     ) -> torch.Tensor:
         """
@@ -121,37 +128,31 @@ class ModelMix(BaseIRTModel):
             A 2D tensor with output. Columns are item response categories and rows are respondents
         missing_mask: torch.Tensor, optional
             A 2D tensor with missing data mask. (default is None)
-        loss_reduction: str, optional 
+        loss_reduction: str, optional
             For most models, this is the reduction argument for torch.nn.functional.cross_entropy(). (default is 'sum')
-        
+
         Returns
         -------
         torch.Tensor
             The log likelihood.
         """
         # run model.log_likelihood for each model
+        submodels = self._submodels()
         outputs = torch.split(
-            output,
-            [model.max_item_responses * model.items for model in self.models],
-            dim=1
+            output, [model.max_item_responses * model.items for model in submodels], dim=1
         )
-        data_splits = torch.split(
-            data,
-            [model.items for model in self.models],
-            dim=1
-        )
+        data_splits = torch.split(data, [model.items for model in submodels], dim=1)
+        mask_splits: list[torch.Tensor | None]
         if missing_mask is None:
-            mask_splits = [None] * len(self.models)
+            mask_splits = [None] * len(submodels)
         else:
-            mask_splits = torch.split(
-                missing_mask,
-                [model.items for model in self.models],
-                dim=1
-            )
-            mask_splits = [mask.contiguous() for mask in mask_splits]
+            raw_mask_splits = torch.split(missing_mask, [model.items for model in submodels], dim=1)
+            mask_splits = [mask.contiguous() for mask in raw_mask_splits]
         log_likelihoods = [
             model.log_likelihood(data_split, output, mask_split, loss_reduction)
-            for model, data_split, mask_split, output in zip(self.models, data_splits, mask_splits, outputs)
+            for model, data_split, mask_split, output in zip(
+                submodels, data_splits, mask_splits, outputs, strict=True
+            )
         ]
 
         if loss_reduction == "mean":
@@ -160,3 +161,4 @@ class ModelMix(BaseIRTModel):
             return torch.sum(torch.stack(log_likelihoods), dim=0)
         elif loss_reduction == "none":
             return torch.cat(log_likelihoods, dim=0)
+        raise ValueError(f"Unsupported loss_reduction: {loss_reduction!r}")

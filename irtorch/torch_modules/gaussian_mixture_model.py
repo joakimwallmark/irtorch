@@ -1,8 +1,10 @@
 import logging
+
 import torch
 import torch.distributions as dist
 
 logger = logging.getLogger("irtorch")
+
 
 class GaussianMixtureModel(torch.nn.Module):
     """
@@ -63,7 +65,9 @@ class GaussianMixtureModel(torch.nn.Module):
 
         self.weights = torch.nn.Parameter(torch.ones(n_components) / n_components)
         self.means = torch.nn.Parameter(torch.randn(n_components, n_features))
-        self.covariances = torch.nn.Parameter(torch.stack([torch.eye(n_features) for _ in range(n_components)]))
+        self.covariances = torch.nn.Parameter(
+            torch.stack([torch.eye(n_features) for _ in range(n_components)])
+        )
 
     def forward(self, data):
         """
@@ -80,29 +84,45 @@ class GaussianMixtureModel(torch.nn.Module):
             The total log-likelihood of the data.
         """
         # Calculate the log probability of each component
-        log_probs = torch.stack([dist.MultivariateNormal(self.means[i], covariance_matrix=self.covariances[i]).log_prob(data) for i in range(self.n_components)])
+        log_probs = torch.stack(
+            [
+                dist.MultivariateNormal(
+                    self.means[i], covariance_matrix=self.covariances[i]
+                ).log_prob(data)
+                for i in range(self.n_components)
+            ]
+        )
         weighted_log_probs = log_probs + torch.log(self.weights[:, None])
         # Log sum exp for numerical stability
         log_sum_exp = torch.logsumexp(weighted_log_probs, dim=0)
-        
+
         log_likelihood = torch.sum(log_sum_exp)
-        
+
         return log_likelihood
 
     def _e_step(self, data) -> torch.Tensor:
         with torch.no_grad():
-            log_probs = torch.stack([dist.MultivariateNormal(self.means[i], covariance_matrix=self.covariances[i]).log_prob(data) for i in range(self.n_components)])
+            log_probs = torch.stack(
+                [
+                    dist.MultivariateNormal(
+                        self.means[i], covariance_matrix=self.covariances[i]
+                    ).log_prob(data)
+                    for i in range(self.n_components)
+                ]
+            )
             weighted_log_probs = log_probs + torch.log(self.weights[:, None])
-            log_responsibilities = weighted_log_probs - torch.logsumexp(weighted_log_probs, dim=0, keepdim=True)
+            log_responsibilities = weighted_log_probs - torch.logsumexp(
+                weighted_log_probs, dim=0, keepdim=True
+            )
             responsibilities = torch.exp(log_responsibilities)
         return responsibilities
 
-    def _m_step(self, data, responsibilities) -> torch.Tensor:
+    def _m_step(self, data, responsibilities) -> None:
         weights = torch.sum(responsibilities, dim=1) / data.size(0)
-        
+
         weighted_sum = torch.matmul(responsibilities, data)
         means = weighted_sum / torch.sum(responsibilities, dim=1, keepdim=True)
-        
+
         covariances = torch.zeros_like(self.covariances)
         for i in range(self.n_components):
             diff = data - means[i]
@@ -131,7 +151,7 @@ class GaussianMixtureModel(torch.nn.Module):
         """
         if data.shape[0] == 0:
             raise ValueError("Cannot fit GMM on empty data")
-        
+
         if data.shape[1] != self.n_features:
             raise ValueError(f"Expected data with {self.n_features} features, got {data.shape[1]}")
 

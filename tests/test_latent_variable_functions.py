@@ -1,23 +1,22 @@
-import pytest
-import torch
 import scipy.stats as stats
+import torch
+
 from irtorch.latent_variable_functions import interp, quantile_transform
+
 
 def test_interp():
     x = torch.tensor([0.0, 1.0, 2.0, 3.0, 4.0])
     y = torch.tensor([0.0, 1.0, 4.0, 9.0, 16.0])  # y = x^2
-    x_new = torch.tensor(
-        [-1.0, 2.0, 0.6, 1.5, 5.0, 2.5, 3.5]
-    )  # Added edge cases -1.0 and 5.0
+    x_new = torch.tensor([-1.0, 2.0, 0.6, 1.5, 5.0, 2.5, 3.5])  # Added edge cases -1.0 and 5.0
     y_new_expected = torch.tensor(
         [-1.0, 4.0, 0.6, 2.5, 23.0, 6.5, 12.5]
     )  # Expected values for y_new
 
     y_new = interp(x_new, x, y)
 
-    assert torch.allclose(
-        y_new, y_new_expected, atol=1e-6
-    ), "The interp function does not return the expected results"
+    assert torch.allclose(y_new, y_new_expected, atol=1e-6), (
+        "The interp function does not return the expected results"
+    )
 
 
 def test_quantile_transform():
@@ -50,15 +49,9 @@ def test_quantile_transform():
     probs = torch.tensor([0.3, 0.4, 0.3])
     cat = torch.distributions.Categorical(probs)
     # Generate samples
-    data_tensor = (
-        torch.stack(
-            [
-                torch.normal(means[cat.sample()], std_devs[cat.sample()])
-                for _ in range(1000 * 3)
-            ]
-        )
-        .reshape(1000, 3)
-    )
+    data_tensor = torch.stack(
+        [torch.normal(means[cat.sample()], std_devs[cat.sample()]) for _ in range(1000 * 3)]
+    ).reshape(1000, 3)
 
     tensor_transformed = quantile_transform(data_tensor)
     assert tensor_transformed.shape == data_tensor.shape

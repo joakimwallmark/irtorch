@@ -1,7 +1,10 @@
 import pandas as pd
 import torch
 from torch import nn
+
+from irtorch.models._validation import validate_item_theta_relationships
 from irtorch.models.base_irt_model import BaseIRTModel
+
 
 class GradedResponse(BaseIRTModel):
     r"""
@@ -26,7 +29,7 @@ class GradedResponse(BaseIRTModel):
 
         P(X_j \geq x | \mathbf{\theta}) = \dfrac{\exp \left(\mathbf{a}_{j}^\top \mathbf{\theta} + d_{jx}\right)}{1+\exp \left(\mathbf{a}_{j}^\top \mathbf{\theta} + d_{jx}\right)}
 
-            
+
     where:
 
     - :math:`\mathbf{\theta}` is a vector of latent variables.
@@ -50,47 +53,56 @@ class GradedResponse(BaseIRTModel):
     >>> model = GradedResponse(data)
     >>> model.fit(train_data=data, algorithm=MML())
     """
+
     def __init__(
         self,
-        data: torch.Tensor = None,
+        data: torch.Tensor | None = None,
         latent_variables: int = 1,
-        item_categories: list[int] = None,
-        item_theta_relationships: torch.Tensor = None,
+        item_categories: list[int] | None = None,
+        item_theta_relationships: torch.Tensor | None = None,
     ):
         if item_categories is None:
             if data is None:
-                raise ValueError("Either item_categories or data must be provided to initialize the model.")
+                raise ValueError(
+                    "Either item_categories or data must be provided to initialize the model."
+                )
             else:
                 # replace nan with -inf to get max
-                item_categories = (torch.where(~data.isnan(), data, torch.tensor(float('-inf'))).max(dim=0).values + 1).int().tolist()
+                item_categories = (
+                    (
+                        torch.where(~data.isnan(), data, torch.tensor(float("-inf")))
+                        .max(dim=0)
+                        .values
+                        + 1
+                    )
+                    .int()
+                    .tolist()
+                )
 
         super().__init__(latent_variables=latent_variables, item_categories=item_categories)
-        if item_theta_relationships is not None:
-            if item_theta_relationships.shape != (len(item_categories), latent_variables):
-                raise ValueError(
-                    f"item_theta_relationshipsions must have shape ({len(item_categories)}, {latent_variables})."
-                )
-            assert(item_theta_relationships.dtype == torch.bool), "item_theta_relationshipsions must be boolean type."
-            assert(torch.all(item_theta_relationships.sum(dim=1) > 0)), "all items must have a relationship with a least one latent variable."
+        item_theta_relationships = validate_item_theta_relationships(
+            item_theta_relationships, self.items, latent_variables
+        )
 
         self.output_size = self.items * self.max_item_responses
 
-        free_weights = torch.ones(self.items, latent_variables)
-        if item_theta_relationships is not None:
-            for item, item_cat in enumerate(self.item_categories):
-                free_weights[item, :] = item_theta_relationships[item, :]
+        free_weights = item_theta_relationships.float()
 
-        self.weight_param = nn.Parameter(torch.zeros(free_weights.sum().int()))
-        
+        self.weight_param = nn.Parameter(torch.zeros(int(free_weights.sum().item())))
+
         first_category = torch.zeros(self.items, self.max_item_responses)
         first_category[:, 0] = 1.0
         first_category = first_category.reshape(-1)
         missing_category = torch.zeros(self.items, self.max_item_responses)
         for item, item_cat in enumerate(self.item_categories):
-            missing_category[item, item_cat:self.max_item_responses] = 1.0
+            missing_category[item, item_cat : self.max_item_responses] = 1.0
         missing_category = missing_category.reshape(-1)
         free_bias = (1 - first_category) * (1 - missing_category)
 
+        self.free_weights: torch.Tensor
+        self.free_bias: torch.Tensor
+        self.missing_category: torch.Tensor
+        self.first_category: torch.Tensor
         self.register_buffer("free_weights", free_weights.bool())
         self.register_buffer("free_bias", free_bias.bool())
         self.register_buffer("missing_category", missing_category.bool())
@@ -99,17 +111,20 @@ class GradedResponse(BaseIRTModel):
 
     def reset_parameters(self) -> None:
         # Xavier uniform initialization for weights https://pytorch.org/docs/stable/nn.init.html#torch.nn.init.xavier_uniform_
-        a = torch.sqrt(torch.tensor(6 / (self.latent_variables + self.items)))
+        a = float(torch.sqrt(torch.tensor(6 / (self.latent_variables + self.items))).item())
         nn.init.uniform_(self.weight_param, a=-a, b=a)
         # initialize bias parameters
         bias = torch.zeros_like(self.free_bias, dtype=torch.float)
         for item in range(self.items):
             item_bias = torch.zeros(self.max_item_responses, dtype=torch.float)
-            item_ind = range(item * self.max_item_responses, item * self.max_item_responses + self.max_item_responses)
+            item_ind = range(
+                item * self.max_item_responses,
+                item * self.max_item_responses + self.max_item_responses,
+            )
             probabilities = torch.linspace(
-                1/(1+torch.exp(torch.tensor(4))),
-                1/(1+torch.exp(torch.tensor(-4))),
-                self.free_bias[item_ind].sum() + 2
+                1 / (1 + torch.exp(torch.tensor(4))),
+                1 / (1 + torch.exp(torch.tensor(-4))),
+                int(self.free_bias[item_ind].sum().item()) + 2,
             )[1:-1]
             item_bias[self.free_bias[item_ind]] = probabilities.pow(-1).add(-1).log()
             bias[item_ind] = item_bias
@@ -123,7 +138,7 @@ class GradedResponse(BaseIRTModel):
         Parameters
         ----------
         theta : torch.Tensor
-            2D tensor with latent variables. Rows are respondents and latent variables are columns. 
+            2D tensor with latent variables. Rows are respondents and latent variables are columns.
 
         Returns
         -------
@@ -132,10 +147,12 @@ class GradedResponse(BaseIRTModel):
         """
         bias = torch.zeros(self.output_size, device=theta.device)
         bias[self.free_bias] = self.bias_param
-        
+
         weights = torch.zeros(self.items, self.latent_variables, device=theta.device)
         weights[self.free_weights] = self.weight_param
-        weighted_theta = torch.matmul(theta, weights.T).repeat_interleave(self.max_item_responses, dim=1)
+        weighted_theta = torch.matmul(theta, weights.T).repeat_interleave(
+            self.max_item_responses, dim=1
+        )
 
         output = weighted_theta + bias
         output[:, self.missing_category] = -torch.inf
@@ -160,7 +177,9 @@ class GradedResponse(BaseIRTModel):
         # great than or equal to probabilities as per graded response model
         geq_probs = output.sigmoid().reshape(output.shape[0], self.items, self.max_item_responses)
         # convert to probabilities for each score
-        probs = geq_probs.clone()  # Create a copy of `probs` to avoid modifying the original in place
+        probs = (
+            geq_probs.clone()
+        )  # Create a copy of `probs` to avoid modifying the original in place
         probs[:, :, :-1] -= geq_probs[:, :, 1:]
         return probs
 
@@ -168,7 +187,7 @@ class GradedResponse(BaseIRTModel):
         self,
         data: torch.Tensor,
         output: torch.Tensor,
-        missing_mask: torch.Tensor = None,
+        missing_mask: torch.Tensor | None = None,
         loss_reduction: str = "sum",
     ) -> torch.Tensor:
         """
@@ -182,9 +201,9 @@ class GradedResponse(BaseIRTModel):
             A 2D tensor with output. Columns are item response categories and rows are respondents
         missing_mask: torch.Tensor, optional
             A 2D tensor with missing data mask. (default is None)
-        loss_reduction: str, optional 
+        loss_reduction: str, optional
             The reduction argument. (default is 'sum')
-        
+
         Returns
         -------
         torch.Tensor
@@ -205,7 +224,7 @@ class GradedResponse(BaseIRTModel):
             return ll.sum()
         elif loss_reduction == "none":
             if missing_mask is not None:
-                ll_masked = torch.full((respondents, ), torch.nan, device= ll.device)
+                ll_masked = torch.full((respondents,), torch.nan, device=ll.device)
                 ll_masked[~missing_mask] = ll
                 return ll_masked
             else:
@@ -213,7 +232,7 @@ class GradedResponse(BaseIRTModel):
         else:
             raise ValueError("loss_reduction must be 'sum' or 'none'")
 
-    def item_parameters(self, irt_format = False) -> pd.DataFrame:
+    def item_parameters(self, irt_format=False) -> pd.DataFrame:
         """
         Get the item parameters for a fitted model.
 
@@ -235,20 +254,20 @@ class GradedResponse(BaseIRTModel):
         weights[self.free_weights] = self.weight_param
 
         weights_df = pd.DataFrame(weights.detach().numpy())
-        weights_df.columns = [f"a{i+1}" for i in range(weights.shape[1])]
+        weights_df.columns = [f"a{i + 1}" for i in range(weights.shape[1])]
         if irt_format and self.latent_variables == 1:
-            biases_df = pd.DataFrame(-(biases/weights).detach()[:, 1:].numpy())
-            biases_df.columns = [f"b{i+1}" for i in range(biases_df.shape[1])]
+            biases_df = pd.DataFrame(-(biases / weights).detach()[:, 1:].numpy())
+            biases_df.columns = [f"b{i + 1}" for i in range(biases_df.shape[1])]
         else:
             biases_df = pd.DataFrame(biases.detach()[:, 1:].numpy())
-            biases_df.columns = [f"d{i+1}" for i in range(biases_df.shape[1])]
-            
+            biases_df.columns = [f"d{i + 1}" for i in range(biases_df.shape[1])]
+
         parameters = pd.concat([weights_df, biases_df], axis=1)
 
         return parameters
 
     @torch.no_grad()
-    def item_theta_relationship_directions(self, theta:torch.Tensor = None) -> torch.Tensor:
+    def item_theta_relationship_directions(self, theta: torch.Tensor | None = None) -> torch.Tensor:
         """
         Get the relationship directions between each item and latent variable for a fitted model.
 
@@ -265,4 +284,3 @@ class GradedResponse(BaseIRTModel):
         weights = torch.zeros(self.items, self.latent_variables)
         weights[self.free_weights] = self.weight_param
         return weights.sign().int()
-    

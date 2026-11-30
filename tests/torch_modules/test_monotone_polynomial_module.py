@@ -1,12 +1,14 @@
 import pytest
 import torch
 import torch.nn.functional as F
+
 from irtorch.torch_modules import MonotonePolynomialModule
+
 
 def test_MonotonePolynomialModule_init():
     degree = 5
-    in_features=2
-    out_features=3
+    in_features = 2
+    out_features = 3
     model = MonotonePolynomialModule(degree, in_features, out_features, intercept=True)
     assert isinstance(model, MonotonePolynomialModule)
     assert model.k == 2
@@ -15,21 +17,29 @@ def test_MonotonePolynomialModule_init():
     assert model.alpha.shape == (model.k, in_features, out_features)
     assert model.tau.shape == (model.k, in_features, out_features)
 
-    with pytest.raises(ValueError, match="shared_directions must be greater than 0."):
+    with pytest.raises(ValueError, match=r"shared_directions must be greater than 0\."):
         MonotonePolynomialModule(degree, shared_directions=0, negative_relationships=True)
 
-    with pytest.raises(ValueError, match="out_features must be divisible by shared_directions."):
-        MonotonePolynomialModule(degree, out_features=5, negative_relationships=True, shared_directions=2)
+    with pytest.raises(ValueError, match=r"out_features must be divisible by shared_directions\."):
+        MonotonePolynomialModule(
+            degree, out_features=5, negative_relationships=True, shared_directions=2
+        )
 
     degree = 4
-    with pytest.raises(ValueError, match="Degree must be an uneven number."):
+    with pytest.raises(ValueError, match=r"Degree must be an uneven number\."):
         MonotonePolynomialModule(degree)
 
 
 def test_MonotonePolynomialModule_forward():
     degree = 5
-    relationship_matrix=torch.tensor([[1, 1, 0], [1, 1, 1]], dtype=torch.bool)
-    model = MonotonePolynomialModule(degree, in_features=2, out_features=3, relationship_matrix=relationship_matrix, shared_directions=3)
+    relationship_matrix = torch.tensor([[1, 1, 0], [1, 1, 1]], dtype=torch.bool)
+    model = MonotonePolynomialModule(
+        degree,
+        in_features=2,
+        out_features=3,
+        relationship_matrix=relationship_matrix,
+        shared_directions=3,
+    )
     x = torch.randn(5, 2)  # Sample input tensor
     output = model.forward(x)
     assert output.shape == (5, 3), "Incorrect output shape"
@@ -58,11 +68,18 @@ def test_MonotonePolynomialModule_forward():
     for name, param in model.named_parameters():
         original_parameters = original_parameter_dictionary[name]
         if name in ["omega", "alpha", "tau"]:
-            assert torch.all(original_parameters[:, relationship_matrix] != param[:, relationship_matrix]), f"Parameters for {name} should have changed"
+            assert torch.all(
+                original_parameters[:, relationship_matrix] != param[:, relationship_matrix]
+            ), f"Parameters for {name} should have changed"
         elif name == "directions":
-            assert torch.all(original_parameters[relationship_matrix] != param[relationship_matrix]), f"Parameters for {name} should have changed"
+            assert torch.all(
+                original_parameters[relationship_matrix] != param[relationship_matrix]
+            ), f"Parameters for {name} should have changed"
         else:
-            assert torch.all(original_parameters != param), f"Parameters for {name} should have changed"
+            assert torch.all(original_parameters != param), (
+                f"Parameters for {name} should have changed"
+            )
+
 
 def test_MonotonePolynomialModule_get_polynomial_coefficients():
     degree = 3
@@ -80,7 +97,7 @@ def test_MonotonePolynomialModule_get_polynomial_coefficients():
         intercept=intercept,
         relationship_matrix=relationship_matrix,
         negative_relationships=negative_relationships,
-        shared_directions=shared_directions
+        shared_directions=shared_directions,
     )
 
     # Initialize the parameters for testing
@@ -89,19 +106,19 @@ def test_MonotonePolynomialModule_get_polynomial_coefficients():
     model.tau.data = torch.zeros(model.k, in_features, out_features)
     model.intercept.data = torch.ones(out_features)
     model.directions.data = torch.ones(in_features, out_features // shared_directions)
-    
+
     coefficients = model.get_polynomial_coefficients()
-    
+
     # Expected behavior for the initialized values
     sp_tau = F.softplus(model.tau)
     b = F.softplus(model.omega)
     for i in range(model.k):
-        matrix = torch.zeros((2*(i+1)+1, 2*(i+1)-1, in_features, out_features))
-        range_indices = torch.arange(2*(i+1)-1)
+        matrix = torch.zeros((2 * (i + 1) + 1, 2 * (i + 1) - 1, in_features, out_features))
+        range_indices = torch.arange(2 * (i + 1) - 1)
         matrix[range_indices, range_indices, :, :] = 1
         matrix[range_indices + 1, range_indices, :, :] = -2 * model.alpha[i]
         matrix[range_indices + 2, range_indices, :, :] = model.alpha[i] ** 2 + sp_tau[i]
-        b = torch.einsum('abio,bio->aio', matrix, b) / (i + 1)
+        b = torch.einsum("abio,bio->aio", matrix, b) / (i + 1)
 
     if negative_relationships:
         b.multiply_(model.directions.repeat_interleave(shared_directions, dim=1))

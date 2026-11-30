@@ -1,7 +1,9 @@
 import logging
+
 import torch
 
 logger = logging.getLogger("irtorch")
+
 
 def interp(x_new, x, y):
     """

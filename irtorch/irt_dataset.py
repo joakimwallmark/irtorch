@@ -1,6 +1,7 @@
 import torch
-from irtorch._internal_utils import one_hot_encode_test_data
-from irtorch._internal_utils import impute_missing_internal
+
+from irtorch._internal_utils import impute_missing_internal, one_hot_encode_test_data
+
 
 class PytorchIRTDataset(torch.utils.data.Dataset):
     """
@@ -16,28 +17,32 @@ class PytorchIRTDataset(torch.utils.data.Dataset):
         For one_hot_encoding. A list of integers where each integer is the number of possible responses for the corresponding item. (default is None)
     imputation_method : str, optional
         The method to use for imputing missing values into the autoencoder input data.
-        The data itself is not modified. 
+        The data itself is not modified.
         See :func:`irtorch.utils.impute_missing` for available methods.
         Note that only methods not relying on a fitted model can be used. (The default is None)
     **kwargs
         Additional keyword arguments passed to :func:`irtorch.utils.impute_missing`.
     """
-    def __init__(self,
+
+    def __init__(
+        self,
         data: torch.Tensor,
         one_hot_encoded: bool = False,
-        item_categories: list[int] = None,
-        imputation_method: str = None,
-        **kwargs
+        item_categories: list[int] | None = None,
+        imputation_method: str | None = None,
+        **kwargs,
     ):
         super().__init__()
-        self.data = data.clone() # clone to avoid modifying the original data
+        self.data = data.clone()  # clone to avoid modifying the original data
 
         # set missing responses to 0 in the response mask (all non-missing are ones)
         self.mask = (data == -1) | data.isnan()
 
         if imputation_method is not None:
-            data = impute_missing_internal(data = data, method=imputation_method, item_categories=item_categories, **kwargs)
-        
+            data = impute_missing_internal(
+                data=data, method=imputation_method, item_categories=item_categories, **kwargs
+            )
+
         if one_hot_encoded:
             if item_categories is None:
                 raise ValueError("item_categories must be supplied for one-hot encoded data.")

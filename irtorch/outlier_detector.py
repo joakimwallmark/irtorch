@@ -1,25 +1,28 @@
 import logging
+from typing import Any
+
 import torch
 
 logger = logging.getLogger("irtorch")
+
 
 class OutlierDetector:
     """
     A class for identifying and detecting outliers in a dataset.
     """
 
-    def __init__(self, factor: int = 1.5):
+    def __init__(self, factor: float = 1.5):
         """
         Initializes an instance of the OutlierDetector class.
 
         Parameters
         ------------
-        factor : int, optional
+        factor : float, optional
             The factor used to determine the outliers. Default is 1.5.
         """
         self.factor = factor
 
-    def __setattr__(self, name: str, value: any) -> None:
+    def __setattr__(self, name: str, value: Any) -> None:
         """
         Prevents the factor from being set to a value less than 1.
 
@@ -67,15 +70,25 @@ class OutlierDetector:
         upper_bound = q3 + self.factor * iqr
 
         # Identify outliers
-        lower_outliers = data < lower_bound if lower else torch.full_like(data, False, dtype=torch.bool)
-        upper_outliers = data > upper_bound if upper else torch.full_like(data, False, dtype=torch.bool)
+        lower_outliers = (
+            data < lower_bound if lower else torch.full_like(data, False, dtype=torch.bool)
+        )
+        upper_outliers = (
+            data > upper_bound if upper else torch.full_like(data, False, dtype=torch.bool)
+        )
 
         # Combine the conditions
         outliers = lower_outliers | upper_outliers
 
         return outliers
 
-    def is_outlier(self, new_observations: torch.Tensor, data: torch.Tensor, upper: bool = True, lower: bool = True):
+    def is_outlier(
+        self,
+        new_observations: torch.Tensor,
+        data: torch.Tensor,
+        upper: bool = True,
+        lower: bool = True,
+    ):
         """
         Determines if new observations are outliers in any of the columns based on the existing dataset.
 
@@ -93,14 +106,16 @@ class OutlierDetector:
         Returns
         ------------
         torch.Tensor
-            A 2D boolean tensor where each row corresponds to an observation and each column corresponds to a latent variable. 
+            A 2D boolean tensor where each row corresponds to an observation and each column corresponds to a latent variable.
             The value is True if the observation is an outlier for that latent variable.
         """
         # Validate inputs
         if len(data.shape) != 2 or len(new_observations.shape) != 2:
             raise ValueError("'data' and 'new_observations' must be 2D tensors.")
         if data.shape[1] != new_observations.shape[1]:
-            raise ValueError("'new_observations' number of columns must match the number of columns in 'data'.")
+            raise ValueError(
+                "'new_observations' number of columns must match the number of columns in 'data'."
+            )
         if not upper and not lower:
             raise ValueError("At least one of upper and lower must be True")
 
@@ -113,15 +128,23 @@ class OutlierDetector:
         upper_bound = q3 + self.factor * iqr
 
         # Check if the new observations are outliers
-        is_lower_outlier = (new_observations < lower_bound) if lower else torch.full_like(new_observations, False, dtype=torch.bool)
-        is_upper_outlier = (new_observations > upper_bound) if upper else torch.full_like(new_observations, False, dtype=torch.bool)
+        is_lower_outlier = (
+            (new_observations < lower_bound)
+            if lower
+            else torch.full_like(new_observations, False, dtype=torch.bool)
+        )
+        is_upper_outlier = (
+            (new_observations > upper_bound)
+            if upper
+            else torch.full_like(new_observations, False, dtype=torch.bool)
+        )
 
         # An observation is an outlier if it is either a lower or upper outlier
         outlier_status = is_lower_outlier | is_upper_outlier
 
         return outlier_status
 
-    def smallest_largest_non_outlier(self, data: torch.tensor, smallest = True):
+    def smallest_largest_non_outlier(self, data: torch.Tensor, smallest=True):
         """
         Identifies the smallest non-outlier value in each column of the input data.
 
@@ -158,6 +181,8 @@ class OutlierDetector:
             masked_data = torch.where(non_outliers_mask, data, torch.full_like(data, float("inf")))
         else:
             masked_data = torch.where(non_outliers_mask, data, torch.full_like(data, float("-inf")))
-        resulting_values, _ = torch.min(masked_data, dim=0) if smallest else torch.max(masked_data, dim=0)
+        resulting_values, _ = (
+            torch.min(masked_data, dim=0) if smallest else torch.max(masked_data, dim=0)
+        )
 
         return resulting_values.unsqueeze(0)

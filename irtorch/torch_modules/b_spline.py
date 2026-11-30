@@ -1,6 +1,7 @@
 import torch
 from splinetorch.b_spline_basis import b_spline_basis, b_spline_basis_derivative
 
+
 class BSplineBasisFunction(torch.autograd.Function):
     generate_vmap_rule = True
 
@@ -29,7 +30,7 @@ class BSplineBasisFunction(torch.autograd.Function):
         # Ensure dimensions align for broadcasting or use einsum/matmul carefully.
 
         grad_x = None
-        if ctx.needs_input_grad[0]: # Check if gradient wrt x is needed
+        if ctx.needs_input_grad[0]:  # Check if gradient wrt x is needed
             # Compute the analytic derivative of the B-spline basis with respect to x.
             d_basis_dx = b_spline_basis_derivative(x, knots, degree, order=1)
 
@@ -50,7 +51,6 @@ class BSplineBasisFunction(torch.autograd.Function):
 
             # Element-wise product and sum over the 'bases' dimension
             grad_x = (grad_output * d_basis_dx_expanded).sum(dim=-1)
-
 
         # Gradients for knots and degree are None because they are not tensors requiring grad
         # or we've explicitly decided not to compute them.

@@ -15,10 +15,13 @@ uv run pytest -n auto                     # parallel via pytest-xdist (~35 s)
 uv run pytest tests/test_mml.py           # one file
 uv run pytest tests/test_mml.py::TestMML::test_name   # one test
 uv run pytest -m integration              # only integration-marked tests (--strict-markers is on)
+uv run ruff check irtorch tests           # lint (also run in CI)
+uv run ruff format --check irtorch tests  # formatting check (also run in CI)
+uv run mypy irtorch                       # static type check (also run in CI)
 cd docs && make html                      # Sphinx docs (autodoc + napoleon, nbsphinx notebooks)
 ```
 
-Run pytest from the repo root, because `tests/conftest.py` loads `tests/datasets/test_data.pt` by a relative path. CI runs on Python 3.11 and 3.12. The package version is set in two places, `pyproject.toml` and `irtorch/__init__.py`, so update both when bumping it. There is no linter configured.
+Run pytest from the repo root, because `tests/conftest.py` loads `tests/datasets/test_data.pt` by a relative path. CI runs on Python 3.11 and 3.12 (with a parallel `lint` job running Ruff and mypy). The package version is set in two places, `pyproject.toml` and `irtorch/__init__.py`, so update both when bumping it.
 
 ## Architecture
 
@@ -31,6 +34,7 @@ The user-facing workflow is to construct a model, call `model.fit(train_data, al
 - `mc_correct` (the correct category per multiple-choice item) is validated in the base class and used by models like `NestedLogit`.
 - `ModelMix` combines several models that share one set of latent variables. Its items are the concatenation of the sub-models' items, in order.
 - `save_model`/`load_model` store the state dict together with the fitted `algorithm` and the `scale` list.
+- `BaseIRTModel` delegates scoring (`_scoring.py`), gradient/information/difficulty analytics (`_analytics.py`), and shared constructor validation (`_validation.py`) to internal helper modules while keeping the public methods on `BaseIRTModel`.
 
 **Estimation algorithms** (`irtorch/estimation_algorithms/`): `MML`, `JML`, `AE`, and `VAE` subclass `BaseIRTAlgorithm`. `model.fit` delegates to `algorithm.fit(model, ...)` and then stores the algorithm on `model.algorithm`. Downstream code depends on attributes the algorithm sets during fitting:
 - `train_data`
@@ -42,7 +46,7 @@ The user-facing workflow is to construct a model, call `model.fit(train_data, al
 
 **Scales** (`irtorch/rescale/`): a `Scale` subclass (`Bit`, `Flow`, `RankCDF`, `Rotate`, `Reverse`, `LinkCommonItems`) implements `transform`, an optional `inverse`, and `jacobian`. Models keep a list in `model.scale`, and `transform_theta` / `theta_transform_jacobian` chain the list in order. Gradient and information methods take a `rescale` flag that applies the Jacobian chain.
 
-**Evaluator / Plotter** (`evaluator.py`, `plotter.py`): these are wrappers created lazily from the `model.evaluate` and `model.plot` properties. They hold a reference to the model and get fit state from `model.algorithm`. The plots use Plotly.
+**Evaluator / Plotter** (`irtorch/evaluator/`, `irtorch/plotter/`): these are wrapper packages created lazily from the `model.evaluate` and `model.plot` properties. They hold a reference to the model and get fit state from `model.algorithm`. `Evaluator` keeps its public evaluation metrics directly on the class and delegates latent-density fitting and trapezoidal integration grids to `_density.py`; `Plotter` uses Plotly, keeps its public plot methods on the class, and shares grid-building, validation, and 2D/3D Plotly primitives in `_primitives.py`.
 
 **Missing data**: responses are coded `0, 1, …`. Missing values may be `NaN` or `-1`. Use `_internal_utils.get_missing_mask` to detect them rather than checking for only one of the two. Imputation helpers live in `_internal_utils.py`.
 

@@ -1,20 +1,21 @@
+import numpy as np
 import pytest
 import torch
-import numpy as np
+
 from irtorch._internal_utils import (
-    linear_regression,
-    is_jupyter,
-    dynamic_print,
     conditional_score_distribution,
-    sum_incorrect_probabilities,
-    entropy,
-    random_guessing_data,
-    one_hot_encode_test_data,
-    impute_missing_internal,
     correlation_matrix,
+    entropy,
+    impute_missing_internal,
+    is_jupyter,
     joint_entropy_matrix,
-    sum_score
+    linear_regression,
+    one_hot_encode_test_data,
+    random_guessing_data,
+    sum_incorrect_probabilities,
+    sum_score,
 )
+
 
 @pytest.fixture(scope="module")
 def logits(device):
@@ -63,34 +64,30 @@ def logits(device):
 def test_is_jupyter():
     assert is_jupyter() is False
 
-def test_dynamic_print(capsys):
-    dynamic_print("arg1\narg2")
-
-    # Capture the output again after calling dynamic_print
-    captured_output = capsys.readouterr()
-    assert captured_output.out == "\rarg1\narg2 "
-
-    dynamic_print("Hello World!")
-    captured_output = capsys.readouterr()
-
-    assert captured_output.out == "\rHello World! "
 
 def test_linear_regression():
-    x = torch.tensor([[1., 2.], [2., 2.5], [5., 3.], [5., 3.5]], dtype=torch.float32)
-    y = (2 + 2*x[:, 0] + 3*x[:, 1]).reshape(-1, 1)
+    x = torch.tensor([[1.0, 2.0], [2.0, 2.5], [5.0, 3.0], [5.0, 3.5]], dtype=torch.float32)
+    y = (2 + 2 * x[:, 0] + 3 * x[:, 1]).reshape(-1, 1)
     # y = 2 + 2*x
 
     coefficients = linear_regression(x, y)
 
     assert coefficients[0].item() == pytest.approx(2.0, abs=1e-3)  # Close to bias term 0
-    assert coefficients[1].item() == pytest.approx(2.0, abs=1e-3)  # Close to weight 2 for the feature
-    assert coefficients[2].item() == pytest.approx(3.0, abs=1e-3)  # Close to weight 2 for the feature
+    assert coefficients[1].item() == pytest.approx(
+        2.0, abs=1e-3
+    )  # Close to weight 2 for the feature
+    assert coefficients[2].item() == pytest.approx(
+        3.0, abs=1e-3
+    )  # Close to weight 2 for the feature
+
 
 def test_conditional_scores_distribution():
-    probabilities = torch.tensor([
-        [[0.5, 0.5, 0.0, 0.0], [0.2, 0.3, 0.5, 0.0], [0.2, 0.2, 0.2, 0.4]],
-        [[0.4, 0.6, 0.0, 0.0], [0.4, 0.2, 0.4, 0.0], [0.1, 0.3, 0.3, 0.3]]
-    ])
+    probabilities = torch.tensor(
+        [
+            [[0.5, 0.5, 0.0, 0.0], [0.2, 0.3, 0.5, 0.0], [0.2, 0.2, 0.2, 0.4]],
+            [[0.4, 0.6, 0.0, 0.0], [0.4, 0.2, 0.4, 0.0], [0.1, 0.3, 0.3, 0.3]],
+        ]
+    )
     item_categories = [2, 3, 4]
 
     # Test without mc_correct
@@ -120,22 +117,24 @@ def test_conditional_scores_distribution():
 
 
 def test_sum_incorrect_probabilities():
-    probabilities = torch.tensor([
-        [[0.5, 0.5, 0.0, 0.0], [0.2, 0.3, 0.5, 0.0], [0.2, 0.2, 0.2, 0.4]],
-        [[0.4, 0.6, 0.0, 0.0], [0.4, 0.2, 0.4, 0.0], [0.1, 0.3, 0.2, 0.4]]
-    ])
-    
+    probabilities = torch.tensor(
+        [
+            [[0.5, 0.5, 0.0, 0.0], [0.2, 0.3, 0.5, 0.0], [0.2, 0.2, 0.2, 0.4]],
+            [[0.4, 0.6, 0.0, 0.0], [0.4, 0.2, 0.4, 0.0], [0.1, 0.3, 0.2, 0.4]],
+        ]
+    )
+
     mc_correct = [0, 2, 1]
 
     result = sum_incorrect_probabilities(probabilities, mc_correct)
 
-    expected_output = torch.tensor([
-        [[0.5, 0.5], [0.5, 0.5], [0.8, 0.2]],
-        [[0.6, 0.4], [0.6, 0.4], [0.7, 0.3]]
-    ])
+    expected_output = torch.tensor(
+        [[[0.5, 0.5], [0.5, 0.5], [0.8, 0.2]], [[0.6, 0.4], [0.6, 0.4], [0.7, 0.3]]]
+    )
 
     # Check if the output matches the expected output
     assert torch.allclose(result, expected_output, atol=1e-5)
+
 
 def test_entropy():
     # Also test that if one probability is 0, we get correct response
@@ -158,6 +157,7 @@ def test_entropy():
         )  # probabilities do not sum to 1
         entropy(invalid_probabilities)
 
+
 def test_random_guessing_data():
     # Test non multiple choice data
     item_categories = [2, 2, 2, 2, 4]
@@ -166,7 +166,7 @@ def test_random_guessing_data():
     assert data.shape == (100, 5)
     assert data.min() == 0
     assert data.max() == 1
-    assert data[:,4].max() == 0
+    assert data[:, 4].max() == 0
     assert data.unique().tolist() == [0, 1]
 
     # Test multiple choice data
@@ -184,13 +184,12 @@ def test_random_guessing_data():
     assert data_default.shape == (50, 3)
     assert set(data_default.unique().tolist()).issubset({0.0, 1.0})
 
+
 def test_one_hot_encode_test_data(device):
     # Define a small tensor of test scores and a list of maximum scores
     #
     scores = (
-        torch.tensor([[0, 1, 2], [1, 2, 3], [2, 0, float("nan")], [2, 0, -1]])
-        .float()
-        .to(device)
+        torch.tensor([[0, 1, 2], [1, 2, 3], [2, 0, float("nan")], [2, 0, -1]]).float().to(device)
     )
     item_categories = [3, 4, 4]
 
@@ -200,10 +199,10 @@ def test_one_hot_encode_test_data(device):
     expected = (
         torch.tensor(
             [
-                [1, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0],
-                [0, 1, 0,  0, 0, 1, 0,  0, 0, 0, 1],
-                [0, 0, 1,  1, 0, 0, 0,  0, 0, 0, 0],
-                [0, 0, 1,  1, 0, 0, 0,  0, 0, 0, 0],
+                [1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+                [0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+                [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+                [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0],
             ]
         )
         .float()
@@ -218,24 +217,30 @@ def test_one_hot_encode_test_data(device):
     with pytest.raises(ValueError):
         one_hot_encode_test_data(scores, [2, 2])
 
+
 def test_impute_missing_internal():
     data = torch.tensor([[1, 2, 1, -1], [-1, float("nan"), 0, 2], [-1, float("nan"), 1, 2]])
-    imputed_data = impute_missing_internal(data = data, method="zero")
+    imputed_data = impute_missing_internal(data=data, method="zero")
     assert (imputed_data == torch.tensor([[1, 2, 1, 0], [0, 0, 0, 2], [0, 0, 1, 2]])).all()
 
-    imputed_data = impute_missing_internal(data = data, method="mean")
+    imputed_data = impute_missing_internal(data=data, method="mean")
     assert (imputed_data == torch.tensor([[1, 2, 1, 2], [1, 2, 0, 2], [1, 2, 1, 2]])).all()
 
     mc_correct = [1, 2, 1, 2]
-    imputed_data = impute_missing_internal(data = data, method = "random incorrect", mc_correct=mc_correct, item_categories=[3, 3, 2, 3])
+    imputed_data = impute_missing_internal(
+        data=data, method="random incorrect", mc_correct=mc_correct, item_categories=[3, 3, 2, 3]
+    )
     missing_mask = torch.logical_or(data == -1, data.isnan())
-    assert (imputed_data[missing_mask] > -1).all() # all missing are replaced
-    assert (imputed_data[~missing_mask] == data[~missing_mask]).all() # non missing are still the same
-    assert imputed_data[0, 3] != 2 # we did not replace with true values
+    assert (imputed_data[missing_mask] > -1).all()  # all missing are replaced
+    assert (
+        imputed_data[~missing_mask] == data[~missing_mask]
+    ).all()  # non missing are still the same
+    assert imputed_data[0, 3] != 2  # we did not replace with true values
     assert imputed_data[1, 0] != 1
     assert imputed_data[1, 1] != 2
     assert imputed_data[2, 0] != 1
     assert imputed_data[2, 1] != 2
+
 
 def test_correlation_matrix():
     x = torch.tensor([[1.0, 2.0], [3.0, 3.0], [5.0, 6.0]])
@@ -244,7 +249,7 @@ def test_correlation_matrix():
     assert torch.allclose(result, expected, atol=1e-5)
 
     # Test with a tensor containing NaNs
-    x = torch.tensor([[1.0, 2.0], [3.0, float('nan')], [5.0, 6.0]])
+    x = torch.tensor([[1.0, 2.0], [3.0, float("nan")], [5.0, 6.0]])
     result = correlation_matrix(x)
     expected = torch.tensor([[1.0, 1.0], [1.0, 1.0]])
     assert torch.allclose(result, expected, atol=1e-5)
@@ -254,23 +259,20 @@ def test_correlation_matrix():
     with pytest.raises(ValueError):
         correlation_matrix(x)
 
+
 def test_joint_entropy_matrix():
     x = torch.tensor([[1.0, 2.0, 3.0], [3.0, 3.0, 3.0], [1.0, 2.0, 1.0], [2.0, 3.0, 1.0]])
     result = joint_entropy_matrix(x)
-    expected = torch.tensor([
-        [1.5000, 1.5000, 2.0000],
-        [1.5000, 1.0000, 2.0000],
-        [2.0000, 2.0000, 1.0000]
-    ])
+    expected = torch.tensor(
+        [[1.5000, 1.5000, 2.0000], [1.5000, 1.0000, 2.0000], [2.0000, 2.0000, 1.0000]]
+    )
     assert torch.allclose(result, expected, atol=1e-5)
 
     # Test with a tensor containing NaNs
     x = torch.tensor([[1.0, 2.0, 3.0], [3.0, 3.0, 3.0], [1.0, 2.0, torch.nan], [2.0, 3.0, 1.0]])
     result = joint_entropy_matrix(x)
-    expected = torch.tensor([
-        [1.5000, 1.5000, 1.5850],
-        [1.5000, 1.0000, 1.5850],
-        [1.5850, 1.5850, 0.9183]]
+    expected = torch.tensor(
+        [[1.5000, 1.5000, 1.5850], [1.5000, 1.0000, 1.5850], [1.5850, 1.5850, 0.9183]]
     )
     assert torch.allclose(result, expected, atol=1e-4)
 
@@ -282,6 +284,7 @@ def test_joint_entropy_matrix():
     x = torch.tensor([1.0, 2.0, 3.0])
     with pytest.raises(ValueError):
         joint_entropy_matrix(x)
+
 
 def test_sum_score():
     data = torch.tensor([[0, 1, 0, 1], [1, 2, 4, 2], [4, 2, 3, 4]], dtype=torch.float32)

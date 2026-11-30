@@ -1,33 +1,35 @@
-import logging
 import copy
+import logging
+
 import torch
-from irtorch.models import BaseIRTModel
-from irtorch._internal_utils import dynamic_print, sum_score
+
+from irtorch._internal_utils import progress_bar, sum_score
+from irtorch.estimation_algorithms.base_irt_algorithm import BaseIRTAlgorithm
 from irtorch.irt_dataset import PytorchIRTDataset
-from irtorch.estimation_algorithms import BaseIRTAlgorithm
+from irtorch.models import BaseIRTModel
 
 logger = logging.getLogger("irtorch")
+
 
 class JML(BaseIRTAlgorithm):
     r"""
     Joint Maximum Likelihood (JML) for fitting IRT models :cite:p:`Birnbaum1968`.
     JML optimizes the log-likelihood directly without any latent variable integration or distributional assumptions.
-    Instead of rotating between optimizing the latent variables and the model parameters as with the typical JML implementation, 
+    Instead of rotating between optimizing the latent variables and the model parameters as with the typical JML implementation,
     all parameters are updated at the same time using the Adam optimizer.
 
     This algorithm is not recommended for large datasets.
     """
-    def __init__(
-        self,
-    ):
+
+    def __init__(self) -> None:
         super().__init__()
-        self.covariance_matrix = None
-        self.optimizer = None
-        self.training_history = {
+        self.covariance_matrix: torch.Tensor | None = None
+        self.optimizer: torch.optim.Optimizer | None = None
+        self.training_history: dict[str, list[float]] = {
             "train_loss": [],
         }
 
-    def fit(
+    def fit(  # type: ignore[override]
         self,
         model: BaseIRTModel,
         train_data: torch.Tensor,
@@ -35,8 +37,8 @@ class JML(BaseIRTAlgorithm):
         learning_rate_update_patience: int = 80,
         learning_rate_updates_before_stopping: int = 3,
         max_epochs: int = 10000,
-        batch_size: int = None,
-        start_thetas: torch.Tensor = None,
+        batch_size: int | None = None,
+        start_thetas: torch.Tensor | None = None,
         device: str = "cuda" if torch.cuda.is_available() else "cpu",
     ):
         """
@@ -63,7 +65,7 @@ class JML(BaseIRTAlgorithm):
         device : str, optional
             The device to run the model on. (default is "cuda" if available else "cpu".)
         """
-        super().fit(model = model, train_data = train_data)
+        super().fit(model=model, train_data=train_data)
 
         self.training_history = {
             "train_loss": [],
@@ -79,16 +81,18 @@ class JML(BaseIRTAlgorithm):
                 # add small noise to avoid all latent variables updating the same way
                 start_thetas = start_thetas + torch.randn(start_thetas.shape) * 0.1
         elif start_thetas.shape[0] != train_data.shape[0]:
-            raise ValueError("The number of starting thetas must be the same as the number of respondents.")
+            raise ValueError(
+                "The number of starting thetas must be the same as the number of respondents."
+            )
         elif start_thetas.shape[1] != model.latent_variables:
-            raise ValueError("start_thetas must contain the same number of latent variables as the model.")
+            raise ValueError(
+                "start_thetas must contain the same number of latent variables as the model."
+            )
 
-        self.training_theta_scores = torch.nn.Parameter(
-            start_thetas.to(device)
-        )
+        self.training_theta_scores = torch.nn.Parameter(start_thetas.to(device))
 
         self.optimizer = torch.optim.Adam(
-            list([self.training_theta_scores]) + list(model.parameters()), lr=learning_rate, amsgrad=True
+            [self.training_theta_scores, *model.parameters()], lr=learning_rate, amsgrad=True
         )
 
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
@@ -98,7 +102,7 @@ class JML(BaseIRTAlgorithm):
         train_data_irt = PytorchIRTDataset(
             data=train_data.to(device),
             item_categories=model.item_categories,
-            mc_correct=model.mc_correct
+            mc_correct=model.mc_correct,
         )
         data_loader = torch.utils.data.DataLoader(
             train_data_irt,
@@ -109,11 +113,7 @@ class JML(BaseIRTAlgorithm):
 
         model.to(device)
         self._training_loop(
-            model,
-            data_loader,
-            scheduler,
-            max_epochs,
-            learning_rate_updates_before_stopping
+            model, data_loader, scheduler, max_epochs, learning_rate_updates_before_stopping
         )
         model.to("cpu")
         self.training_theta_scores = self.training_theta_scores.to("cpu")
@@ -143,53 +143,65 @@ class JML(BaseIRTAlgorithm):
         learning_rate_updates_before_stopping : int
             The number of times the learning rate can be reduced before stopping training.
         """
+        if self.optimizer is None or self.training_theta_scores is None:
+            raise RuntimeError("JML training state is not initialized.")
         lr_update_count = 0
 
         best_loss = float("inf")
-        best_model_state = None
+        best_theta: torch.Tensor | None = None
+        best_state_dict: dict[str, object] | None = None
+        best_optimizer_state: dict[str, object] | None = None
         best_epoch = 0
         prev_lr = [group["lr"] for group in self.optimizer.param_groups]
         model.train()
 
-        for epoch in range(max_epochs):
-            for _, (batch, mask, _, idx) in enumerate(data_loader):
-                self.optimizer.zero_grad(set_to_none=True)
-                model_out = model(self.training_theta_scores[idx])
-                loss = -model.log_likelihood(batch, model_out, missing_mask=mask, loss_reduction="sum")
-                loss.backward()
-                self.optimizer.step()
-                
-                train_loss = loss.item()
-                self.training_history["train_loss"].append(loss.item())
-                
-                current_loss = train_loss
-                scheduler.step(train_loss)
-                dynamic_print(f"Epoch: {epoch}. Loss: {train_loss:.4f}")
+        with progress_bar(desc=f"Fitting {type(model).__name__} (JML)", unit="epoch") as pbar:
+            for epoch in range(max_epochs):
+                for _, (batch, mask, _, idx) in enumerate(data_loader):
+                    self.optimizer.zero_grad(set_to_none=True)
+                    model_out = model(self.training_theta_scores[idx])
+                    loss = -model.log_likelihood(
+                        batch, model_out, missing_mask=mask, loss_reduction="sum"
+                    )
+                    loss.backward()
+                    self.optimizer.step()
 
-                if current_loss < best_loss:
-                    best_loss = current_loss
-                    best_epoch = epoch
-                    best_model_state = {
-                        "theta": copy.deepcopy(self.training_theta_scores.data),
-                        "state_dict": copy.deepcopy(model.state_dict()),
-                        "optimizer": copy.deepcopy(self.optimizer.state_dict()) 
-                    }
+                    train_loss = loss.item()
+                    self.training_history["train_loss"].append(loss.item())
 
-                current_lr = [group["lr"] for group in self.optimizer.param_groups]
-                if current_lr != prev_lr:
-                    lr_update_count += 1
-                    if lr_update_count >= learning_rate_updates_before_stopping:
-                        break
-                    prev_lr = current_lr
-                    logger.info("Decreased learning rate to: %s", current_lr[0])
+                    current_loss = train_loss
+                    scheduler.step(train_loss)
+                    current_lr = [group["lr"] for group in self.optimizer.param_groups]
+                    pbar.set_postfix(
+                        loss=f"{train_loss:.4f}", lr=f"{current_lr[0]:.4g}", refresh=False
+                    )
+                    logger.debug("Epoch: %d. Loss: %.4f", epoch, train_loss)
 
+                    if current_loss < best_loss:
+                        best_loss = current_loss
+                        best_epoch = epoch
+                        best_theta = copy.deepcopy(self.training_theta_scores.data)
+                        best_state_dict = copy.deepcopy(model.state_dict())
+                        best_optimizer_state = copy.deepcopy(self.optimizer.state_dict())
 
-            if lr_update_count >= learning_rate_updates_before_stopping:
-                break
+                    if current_lr != prev_lr:
+                        lr_update_count += 1
+                        if lr_update_count >= learning_rate_updates_before_stopping:
+                            break
+                        prev_lr = current_lr
+                        logger.info("Decreased learning rate to: %s", current_lr[0])
+
+                pbar.update(1)
+                if lr_update_count >= learning_rate_updates_before_stopping:
+                    break
 
         # Load the best model state
-        if best_model_state is not None:
-            self.training_theta_scores = best_model_state["theta"]
-            model.load_state_dict(best_model_state["state_dict"])
-            self.optimizer.load_state_dict(best_model_state["optimizer"])
+        if (
+            best_theta is not None
+            and best_state_dict is not None
+            and best_optimizer_state is not None
+        ):
+            self.training_theta_scores = best_theta
+            model.load_state_dict(best_state_dict)
+            self.optimizer.load_state_dict(best_optimizer_state)
             logger.info("Best model found at iteration %s with loss %.4f.", best_epoch, best_loss)

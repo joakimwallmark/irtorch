@@ -1,5 +1,6 @@
 .vscode/
 .agent/
+.agents/
 .copilot/
 
 notebooks/runs/

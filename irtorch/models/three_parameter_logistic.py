@@ -1,6 +1,7 @@
 import pandas as pd
 import torch
 from torch import nn
+from irtorch.models._validation import validate_item_theta_relationships
 from irtorch.models.base_irt_model import BaseIRTModel
 
 class ThreeParameterLogistic(BaseIRTModel):
@@ -61,15 +62,9 @@ class ThreeParameterLogistic(BaseIRTModel):
             items = data.size(1)
 
         super().__init__(latent_variables=latent_variables, item_categories = [2] * items)
-        if item_theta_relationships is not None:
-            if item_theta_relationships.shape != (items, latent_variables):
-                raise ValueError(
-                    f"item_theta_relationships must have shape ({items}, {latent_variables})."
-                )
-            assert(item_theta_relationships.dtype == torch.bool), "item_theta_relationships must be boolean type."
-            assert(torch.all(item_theta_relationships.sum(dim=1) > 0)), "all items must have a relationship with a least one latent variable."
-        else:
-            item_theta_relationships = torch.ones(items, latent_variables, dtype=torch.bool)
+        item_theta_relationships = validate_item_theta_relationships(
+            item_theta_relationships, self.items, latent_variables
+        )
 
         self.output_size = self.items * 2
         self.guessing_param = nn.Parameter(torch.full((self.items,), -1.1))

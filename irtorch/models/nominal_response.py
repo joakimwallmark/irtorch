@@ -1,6 +1,7 @@
 import pandas as pd
 import torch
 from torch import nn
+from irtorch.models._validation import validate_item_theta_relationships
 from irtorch.models.base_irt_model import BaseIRTModel
 
 class NominalResponse(BaseIRTModel):
@@ -61,22 +62,15 @@ class NominalResponse(BaseIRTModel):
                 item_categories = (torch.where(~data.isnan(), data, torch.tensor(float('-inf'))).max(dim=0).values + 1).int().tolist()
 
         super().__init__(latent_variables=latent_variables, item_categories=item_categories, mc_correct=mc_correct)
-        if item_theta_relationships is not None:
-            if item_theta_relationships.shape != (len(item_categories), latent_variables):
-                raise ValueError(
-                    f"item_theta_relationshipsions must have shape ({len(item_categories)}, {latent_variables})."
-                )
-            assert(item_theta_relationships.dtype == torch.bool), "item_theta_relationshipsions must be boolean type."
-            assert(torch.all(item_theta_relationships.sum(dim=1) > 0)), "all items must have a relationship with a least one latent variable."
+        item_theta_relationships = validate_item_theta_relationships(
+            item_theta_relationships, self.items, latent_variables
+        )
 
         self.output_size = self.items * self.max_item_responses
 
         free_weights = torch.zeros(self.items, self.max_item_responses, latent_variables)
         for item, item_cat in enumerate(self.item_categories):
-            if item_theta_relationships is not None:
-                free_weights[item, 1:item_cat, :] = item_theta_relationships[item, :]
-            else:
-                free_weights[item, 1:item_cat, :] = 1.0
+            free_weights[item, 1:item_cat, :] = item_theta_relationships[item, :]
 
         free_weights = free_weights.reshape(-1, latent_variables)
         self.weight_param = nn.Parameter(torch.zeros(free_weights.sum().int()))

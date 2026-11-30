@@ -1,5 +1,6 @@
 import torch
 from irtorch.models import BaseIRTModel
+from irtorch.models._validation import validate_item_theta_relationships
 from irtorch.torch_modules import BSplineBasisFunction
 
 class SurprisalSpline(BaseIRTModel):
@@ -70,15 +71,9 @@ class SurprisalSpline(BaseIRTModel):
             item_categories = (torch.where(~data.isnan(), data, torch.tensor(float('-inf'))).max(dim=0).values + 1).int().tolist()
 
         super().__init__(latent_variables=latent_variables, item_categories=item_categories)
-        if item_theta_relationships is None:
-            item_theta_relationships = torch.tensor([[True] * latent_variables] * self.items, dtype=torch.bool)
-        else:
-            if item_theta_relationships.shape != (len(item_categories), latent_variables):
-                raise ValueError(
-                    f"item_theta_relationshipsions must have shape ({len(item_categories)}, {latent_variables})."
-                )
-            assert(item_theta_relationships.dtype == torch.bool), "item_theta_relationshipsions must be boolean type."
-            assert(torch.all(item_theta_relationships.sum(dim=1) > 0)), "all items must have a relationship with a least one latent variable."
+        item_theta_relationships = validate_item_theta_relationships(
+            item_theta_relationships, self.items, latent_variables
+        )
 
         if knots is None:
             knots = torch.tensor([-1.7, -0.7, 0, 0.7, 1.7])

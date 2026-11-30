@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.distributions import MultivariateNormal
 import torch.nn.functional as F
-from irtorch._internal_utils import linear_regression, impute_missing_internal, dynamic_print, one_hot_encode_test_data, get_missing_mask
+from irtorch._internal_utils import linear_regression, impute_missing_internal, one_hot_encode_test_data, get_missing_mask
 
 if TYPE_CHECKING:
     from irtorch.rescale.scale import Scale
@@ -926,7 +926,7 @@ class BaseIRTModel(ABC, nn.Module):
                     loss = loss.item()
 
                 denominator = data.numel()
-                dynamic_print(f"Iteration {i+1}: Current Loss = {loss}")
+                logger.debug("Iteration %d: Current Loss = %.4f", i + 1, loss)
                 if len(loss_history) > 0 and abs(loss - loss_history[-1]) / denominator < tolerance:
                     logger.info("Converged at iteration %s.", i+1)
                     break

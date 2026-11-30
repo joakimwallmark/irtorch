@@ -4,7 +4,6 @@ import torch
 from torch.distributions import MultivariateNormal
 from irtorch.models import BaseIRTModel, MonotoneBSpline, NestedLogit
 from irtorch.utils import gauss_hermite
-from irtorch._internal_utils import dynamic_print
 from irtorch.irt_dataset import PytorchIRTDataset
 from irtorch.estimation_algorithms import BaseIRTAlgorithm
 
@@ -232,7 +231,7 @@ class MML(BaseIRTAlgorithm):
                 current_loss = train_loss
 
             scheduler.step(current_loss)
-            dynamic_print(f"Epoch: {epoch}. Loss: {current_loss:.4f}")
+            logger.debug("Epoch: %d. Loss: %.4f", epoch, current_loss)
 
             if current_loss < best_loss:
                 best_loss = current_loss

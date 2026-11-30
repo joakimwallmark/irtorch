@@ -5,7 +5,6 @@ import torch
 from irtorch.models import BaseIRTModel
 from irtorch.estimation_algorithms import BaseIRTAlgorithm
 from irtorch.estimation_algorithms.encoders import StandardEncoder
-from irtorch._internal_utils import dynamic_print
 from irtorch.irt_dataset import PytorchIRTDataset
 
 logger = logging.getLogger("irtorch")
@@ -234,7 +233,13 @@ class AE(BaseIRTAlgorithm):
             epoch_mean_loss += batch_loss.item()
 
             avg_batch_loss = batch_loss.item()
-            dynamic_print(f"Epoch: {epoch + 1}. Iteration: {self.total_iterations}. Average batch loss: {avg_batch_loss:.4f}. Current learning rate: {learning_rate:.4f}")
+            logger.debug(
+                "Epoch: %d. Iteration: %d. Average batch loss: %.4f. Current learning rate: %.4f",
+                epoch + 1,
+                self.total_iterations,
+                avg_batch_loss,
+                learning_rate,
+            )
 
             self.batch_mean_losses.append(avg_batch_loss)
             if len(self.batch_mean_losses) > self.evaluation_interval_size:

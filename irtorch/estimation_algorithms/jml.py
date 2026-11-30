@@ -2,7 +2,7 @@ import logging
 import copy
 import torch
 from irtorch.models import BaseIRTModel
-from irtorch._internal_utils import dynamic_print, sum_score
+from irtorch._internal_utils import sum_score
 from irtorch.irt_dataset import PytorchIRTDataset
 from irtorch.estimation_algorithms import BaseIRTAlgorithm
 
@@ -164,7 +164,7 @@ class JML(BaseIRTAlgorithm):
                 
                 current_loss = train_loss
                 scheduler.step(train_loss)
-                dynamic_print(f"Epoch: {epoch}. Loss: {train_loss:.4f}")
+                logger.debug("Epoch: %d. Loss: %.4f", epoch, train_loss)
 
                 if current_loss < best_loss:
                     best_loss = current_loss

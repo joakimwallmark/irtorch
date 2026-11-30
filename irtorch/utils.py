@@ -472,7 +472,7 @@ def fit_multiple_models_cpu(
     if cores_to_use is None:
         cores_to_use = min(len(models), mp.cpu_count())
 
-    print(f"Using {cores_to_use} cores")
+    logger.info("Using %d cores.", cores_to_use)
     original_threads = torch.get_num_threads()
     try:
         # Ensure each subprocess uses a single thread for PyTorch.

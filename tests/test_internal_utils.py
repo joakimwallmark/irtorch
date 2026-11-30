@@ -4,7 +4,6 @@ import numpy as np
 from irtorch._internal_utils import (
     linear_regression,
     is_jupyter,
-    dynamic_print,
     conditional_score_distribution,
     sum_incorrect_probabilities,
     entropy,
@@ -62,18 +61,6 @@ def logits(device):
 
 def test_is_jupyter():
     assert is_jupyter() is False
-
-def test_dynamic_print(capsys):
-    dynamic_print("arg1\narg2")
-
-    # Capture the output again after calling dynamic_print
-    captured_output = capsys.readouterr()
-    assert captured_output.out == "\rarg1\narg2 "
-
-    dynamic_print("Hello World!")
-    captured_output = capsys.readouterr()
-
-    assert captured_output.out == "\rHello World! "
 
 def test_linear_regression():
     x = torch.tensor([[1., 2.], [2., 2.5], [5., 3.], [5., 3.5]], dtype=torch.float32)

@@ -13,7 +13,6 @@ from irtorch._internal_utils import (
     sum_incorrect_probabilities,
     get_missing_mask,
     correlation_matrix,
-    dynamic_print,
     entropy,
     joint_entropy_matrix
 )
@@ -750,7 +749,10 @@ class Evaluator:
         if sample_hypothesis_test:
             sample_amids = torch.zeros(samples, *data_mutual_information.shape)
             for sample in range(samples):
-                dynamic_print(f"Computing AMID p-values by null distribution sampling. Sample: {sample+1}")
+                logger.debug(
+                    "Computing AMID p-values by null distribution sampling. Sample: %d",
+                    sample + 1,
+                )
                 sample_data = self.model.sample_test_data(theta)
                 sample_joint_entropies = joint_entropy_matrix(sample_data, log_base=log_base)
                 sample_entropies = sample_joint_entropies.diag()
@@ -976,7 +978,10 @@ class Evaluator:
         if sample_hypothesis_test:
             sample_corr_matrices = torch.zeros(samples, *corr_matrix.shape)
             for sample in range(samples):
-                dynamic_print(f"Computing Q3 p-values by null distribution sampling. Sample: {sample+1}")
+                logger.debug(
+                    "Computing Q3 p-values by null distribution sampling. Sample: %d",
+                    sample + 1,
+                )
                 sample_data = self.model.sample_test_data(theta)
                 sample_residuals = self.residuals(
                     sample_data,

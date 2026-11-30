@@ -46,7 +46,7 @@ class Plotter:
             The Plotly Figure object for the plot.
         """
         if all(len(val) == 0 for val in self.model.algorithm.training_history.values()):
-            logging.error("Model has not been trained yet")
+            logger.error("Model has not been trained yet")
             raise AttributeError("Model has not been trained yet")
 
         data_frames = []
